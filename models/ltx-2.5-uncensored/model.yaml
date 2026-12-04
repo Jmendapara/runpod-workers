@@ -1,0 +1,39 @@
+name: ltx-2.5-uncensored
+
+# LTX-2.5 Uncensored Turbo v1.1 (ChrisColeTech/LTX-2.5-uncensored-v1.1-FP8): LTX-2.5 22B with
+# 10Eros (0.7), the DMD distilled LoRA, the IC-LoRAs and an img2vid adapter merged into the
+# transformer. OpenSourceGen routes sexual LTX 2.5 prompts from bypass users here, the way
+# LTX 2.3 routes them to the 10eros endpoint (server/models/ltx-2-5.js).
+#
+# Only the transformer comes from that repo, as its fp8_scaled build: per-layer
+# float8_e4m3fn + weight_scale with _quantization_metadata, which core ComfyUI loads. Its
+# int8 transformer and int8 "uncensored" Gemma are int8_tensorwise files whose metadata says
+# float8, which only the author's comfyui-gguf-loader nodes read, so the text encoder, both
+# VAEs and the x2 latent upscaler are the official Lightricks/LTX-2.5 files (gated; the
+# HUGGINGFACE_ACCESS_TOKEN account has accepted the gate), as in models/ltx-2.5.
+# Core nodes only, like models/ltx-2.5; the cu130 base is needed for the int8 text encoder.
+
+model_downloads:
+  - source: url
+    url: https://huggingface.co/ChrisColeTech/LTX-2.5-uncensored-v1.1-FP8/resolve/592aaa11f13a7e480169455aa885f58c42d89766/split/diffusion_models/ltx25_uncensored_v1.1-fp8_scaled.safetensors
+    filename: ltx25_uncensored_v1.1-fp8_scaled.safetensors
+    dest: /comfyui/models/diffusion_models/
+  - source: hf
+    repo_id: Lightricks/LTX-2.5
+    filename: text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors
+    dest: /comfyui/models/text_encoders/
+  - source: hf
+    repo_id: Lightricks/LTX-2.5
+    filename: vae/ltx-2.5-video-vae-bf16.safetensors
+    dest: /comfyui/models/vae/
+  - source: hf
+    repo_id: Lightricks/LTX-2.5
+    filename: vae/ltx-2.5-audio-vae-bf16.safetensors
+    dest: /comfyui/models/vae/
+  - source: hf
+    repo_id: Lightricks/LTX-2.5
+    filename: latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors
+    dest: /comfyui/models/latent_upscale_models/
+
+output:
+  type: video   # SaveVideo emits under ComfyUI's "videos" history key
