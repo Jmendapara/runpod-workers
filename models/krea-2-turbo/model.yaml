@@ -11,6 +11,7 @@ name: krea-2-turbo
 # image plus ONE thin layer with Verite_realism + snofs_krea_v1_6 (sha256-checked), built by
 # hand on the build box. Before the next full rebuild, re-host Krea_Amateur_V4.safetensors
 # (copy it out of that image) or drop the LoRA from here and from both apps.
+# 2026-12-05: AltGirl_Krea2_V2 added the same way — 2026-11-06-2334-6d26102 + one thin layer.
 
 custom_nodes:
   # Per-layer conditioning rebalance for Krea2 (Qwen3-VL taps). torch-only, no extra pip.
@@ -97,6 +98,16 @@ model_downloads:
   - source: url
     url: https://civitai.com/api/download/models/3446779
     filename: snofs_krea_v1_6.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
+  # Alt-Girl / E-Girl, Krea2 v2.0 by TheAINovice — civitai model 2274840 / version 3501131 (56 MB,
+  # fizgig, kohya-style lora_unet_blocks_* keys; all 264 modules match krea2_turbo_fp8). Trigger
+  # AltG1rl (the file's usage hint; the page says AltGirl). Canonical name has spaces → renamed.
+  # Deployed 2026-12-05 as a thin layer on 2026-11-06-2334-6d26102 (see the note at the top).
+  - source: url
+    url: https://civitai.com/api/download/models/3501131
+    filename: AltGirl_Krea2_V2.safetensors
     dest: /comfyui/models/loras/
     auth_header_env: CIVITAI_TOKEN
 
