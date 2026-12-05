@@ -110,6 +110,17 @@ model_downloads:
     dest: /comfyui/models/loras/
     auth_header_env: CIVITAI_TOKEN
 
+  # [QWEN 2.1] Unchained LoRA v1.0 by alcaitiff — civitai model 3026493 / version 3437320 (152 MB,
+  # rank 32, attn q/k/v/out + img_mlp on all 32 blocks; keys/shapes checked against the int8_convrot
+  # model). Trained on the base model to loosen its learned restrictions (anatomy, popular
+  # concepts); works on t2i and image edits. No trigger word. Author: CFG 5, 25 steps, er_sde,
+  # bong_tangent (RES4LYF — not in this image; pixel-dream runs er_sde/beta with a LoRA active).
+  - source: url
+    url: https://civitai.com/api/download/models/3437320
+    filename: QWEN-2.1-Unchained-V1.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
   # ---------- Tiled upscale (pixel-dream qwen-image-2-1:upscale-image) ----------
   # Qwen Image 2.1 Restore LoRA by AusBoss — civitai model 2989697 / version 3390033 (152 MB, rank 32,
   # step 1500, ai-toolkit qwen_image_2). Keeps the redraw on the source: ~0.3 px drift, colours and
