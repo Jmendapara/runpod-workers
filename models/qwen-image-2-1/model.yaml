@@ -121,6 +121,17 @@ model_downloads:
     dest: /comfyui/models/loras/
     auth_header_env: CIVITAI_TOKEN
 
+  # Qwen Image 2.1 - FemaledVaginus-NSFW v1.3b by tawsLoRa — civitai model 2986844 / version 3388157
+  # (608 MB, rank 128, attn + img_mlp on all 32 blocks, layers 22-31 muted for sharpness; keys/shapes
+  # checked against the int8_convrot model). General NSFW enhancer: vulva / anus / breasts, penis,
+  # sex positions, cum, all skin tones. No trigger word. Author: 0.7-1.0, er_sde / beta / cfg 3,
+  # 20 steps (more cfg = more detail); Viggle Turbo compatible (1.25 @ 8 steps).
+  - source: url
+    url: https://civitai.com/api/download/models/3388157
+    filename: qwen2_1-femaledVaginus-nsfw-v1_3-fine_L22-31.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
   # ---------- Tiled upscale (pixel-dream qwen-image-2-1:upscale-image) ----------
   # Qwen Image 2.1 Restore LoRA by AusBoss — civitai model 2989697 / version 3390033 (152 MB, rank 32,
   # step 1500, ai-toolkit qwen_image_2). Keeps the redraw on the source: ~0.3 px drift, colours and
