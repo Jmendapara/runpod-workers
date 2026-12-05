@@ -203,6 +203,79 @@ model_downloads:
     filename: h3_character_swap_pro4500_1000.safetensors
     dest: /comfyui/models/loras/
 
+  # ----- 2026-12-05 user LoRAs (pixel-dream MINIMAX_H3_LORA_MAP). Every file's tensors were matched
+  # against BOTH fl2va and ref2va headers (range requests): all modules present, shapes equal. -----
+
+  # Heavy Breasts Physics V1 (Globullux) — civitai model 2949712 / version 3340638 (887 MB, rank 96,
+  # blocks + token_refiner attn/mlp). Breast bounce / sway / weight. Triggers "bbwbounce", "she
+  # shakes her breasts"; 0.6 natural → 1.1 maximum; I2V tested, T2V untested.
+  - source: url
+    url: https://civitai.com/api/download/models/3340638
+    filename: H3_Massive_Breasts_Physics_bbwbounce_rank96.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
+  # MiniMax H3 – Pussy Spread v1.0 (salttaro) — civitai model 2885332 / version 3461499 (1.2 GB,
+  # rank 128). Closed → spread motion, I2V + T2V. Trigger spread_labia; author: 1.0.
+  - source: url
+    url: https://civitai.com/api/download/models/3461499
+    filename: minimax_h3_pussy_spread_v1.0.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
+  # Digicam Y2K Nude Realism Effect Beta v0.1 (coolstrad) — civitai model 2855485 / version 3224980
+  # (148 MB, rank 16). Digicam flash / blur / noise look; T2V + Ref2V only (not I2V). Trigger
+  # d1g1cam; author: 1.0 on T2V, ~1.2 on Ref2V.
+  - source: url
+    url: https://civitai.com/api/download/models/3224980
+    filename: minimax-h3-digicam.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
+  # ThumbInButt (I2V) v1.0 (captjay178) — civitai model 2904444 / version 3284492 (148 MB, rank 16).
+  # Trigger thum1n8utt; trained for I2V, weak on R2V / T2V. Canonical name has spaces → renamed.
+  - source: url
+    url: https://civitai.com/api/download/models/3284492
+    filename: MiniMax_H3_ThumbInButt.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
+  # Female POV v1.0 (rmanb2) — civitai model 2967915 / version 3362906, epoch 160 (125 MB, rank 16,
+  # kohya-style lora_unet_* keys on blocks 6-49; ComfyUI maps them). Trained on ref2va. The version
+  # also carries a zip of other epochs → pin the safetensors with type/format. Trigger
+  # "fpov, first-person perspective pov video" + a high / eye-level / low angle.
+  - source: url
+    url: https://civitai.com/api/download/models/3362906?type=Model&format=SafeTensor
+    filename: MMH3-FPOV-000160.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
+  # 360 Orbit (pablodawson) — https://huggingface.co/pablodawson/MiniMax-H3-360-Orbit-LoRA (repo sha
+  # 5ddbc2d, 155 MB, rank 16, ai-toolkit). FL2VA first-last-frame LoRA: the same photo as first AND
+  # last frame → a frozen-time 360° camera orbit that loops. Its card's fixed prompt is prepended by
+  # the app. 768², 73 frames, 28 steps, 1.0. MiniMax H3 Community License (same as the base).
+  - source: hf
+    repo_id: pablodawson/MiniMax-H3-360-Orbit-LoRA
+    filename: minimax_h3_flf2v_lora_v1.safetensors
+    dest: /comfyui/models/loras/
+
+  # Forgotten World's – Retro Fantasy v1.0 (Granddyser) — civitai model 2988830 / version 3388934,
+  # primary file (step 3750; 569 MB, rank 32, kohya-style keys on all 50 blocks). 1970s–80s fantasy
+  # cinema look; optional trigger retr0Fantasy; best on 16:9 and from a start frame. Experimental.
+  - source: url
+    url: https://civitai.com/api/download/models/3388934?type=Model&format=SafeTensor
+    filename: retro-fantasy-step00003750.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
+  # Reveals Her Penis v2.0 (lighthorsexajz830) — civitai model 2930304 / version 3319225, epoch 3
+  # (296 MB). Femboy / trans woman lifting clothing to expose the penis. Trigger "H3-reveals her penis".
+  - source: url
+    url: https://civitai.com/api/download/models/3319225
+    filename: H3-reveals_minimaxh3_3313271_epoch_3.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
   # RIFE v4.26 frame interpolation model (22.7 MB, public) for core FrameInterpolationModelLoader.
   - source: hf
     repo_id: Comfy-Org/frame_interpolation
