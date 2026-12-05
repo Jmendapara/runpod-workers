@@ -142,6 +142,26 @@ model_downloads:
     dest: /comfyui/models/loras/
     auth_header_env: CIVITAI_TOKEN
 
+  # Bondage & Gags Megapack (AIO) v1.0 by vackyadmiral167 — civitai model 2994404 / version 3395878
+  # (80 MB, rank 16, diffusers-style `transformer.` keys + alphas with img_mlp split into
+  # gate_layer / proj — ComfyUI >= 0.37 maps both onto the fused gate_up). Rope / tape / chair /
+  # hogtie / strappado / spread-eagle / mummification poses + ball / cleave / tape / OTM / ring /
+  # panel gags, natural-language prompts, no trigger. Author: 1.0, 1.2 if anatomy breaks.
+  - source: url
+    url: https://civitai.com/api/download/models/3395878
+    filename: BondageMegapackAIO_V2_fizgig_qwen21-000025.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
+  # Breast Bondage - BDSM Tied Breasts, Qwen 2.1 v1.0 by thegipper — civitai model 103852 / version
+  # 3491983 (76 MB, rank 16). Trigger "breast bondage"; author starts at 0.75 (strength also grows
+  # the breasts).
+  - source: url
+    url: https://civitai.com/api/download/models/3491983
+    filename: breast_bondage_qi21_v1.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
   # ---------- Tiled upscale (pixel-dream qwen-image-2-1:upscale-image) ----------
   # Qwen Image 2.1 Restore LoRA by AusBoss — civitai model 2989697 / version 3390033 (152 MB, rank 32,
   # step 1500, ai-toolkit qwen_image_2). Keeps the redraw on the source: ~0.3 px drift, colours and
