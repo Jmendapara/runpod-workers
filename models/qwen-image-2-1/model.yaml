@@ -132,6 +132,16 @@ model_downloads:
     dest: /comfyui/models/loras/
     auth_header_env: CIVITAI_TOKEN
 
+  # Qwen Image 2.1 - FemaledVaginus - InniePussy v1.0 by tawsLoRa — civitai model 2994727 / version
+  # 3396273 (608 MB, rank 128, attn + img_mlp on all 32 blocks; keys/shapes checked). "Innie" vulva
+  # (closed outer labia) anatomy. No trigger word, no strength guidance. Licence: RentCivit only
+  # (owner asked for it; same call as Anime2Real).
+  - source: url
+    url: https://civitai.com/api/download/models/3396273
+    filename: qwen2_1-femaledVaginus-inniepussy-v1_0.safetensors
+    dest: /comfyui/models/loras/
+    auth_header_env: CIVITAI_TOKEN
+
   # ---------- Tiled upscale (pixel-dream qwen-image-2-1:upscale-image) ----------
   # Qwen Image 2.1 Restore LoRA by AusBoss — civitai model 2989697 / version 3390033 (152 MB, rank 32,
   # step 1500, ai-toolkit qwen_image_2). Keeps the redraw on the source: ~0.3 px drift, colours and
