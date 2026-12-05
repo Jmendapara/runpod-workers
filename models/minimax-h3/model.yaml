@@ -215,14 +215,6 @@ model_downloads:
     dest: /comfyui/models/loras/
     auth_header_env: CIVITAI_TOKEN
 
-  # MiniMax H3 – Pussy Spread v1.0 (salttaro) — civitai model 2885332 / version 3461499 (1.2 GB,
-  # rank 128). Closed → spread motion, I2V + T2V. Trigger spread_labia; author: 1.0.
-  - source: url
-    url: https://civitai.com/api/download/models/3461499
-    filename: minimax_h3_pussy_spread_v1.0.safetensors
-    dest: /comfyui/models/loras/
-    auth_header_env: CIVITAI_TOKEN
-
   # Digicam Y2K Nude Realism Effect Beta v0.1 (coolstrad) — civitai model 2855485 / version 3224980
   # (148 MB, rank 16). Digicam flash / blur / noise look; T2V + Ref2V only (not I2V). Trigger
   # d1g1cam; author: 1.0 on T2V, ~1.2 on Ref2V.
