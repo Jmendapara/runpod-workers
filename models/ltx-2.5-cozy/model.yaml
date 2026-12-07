@@ -1,0 +1,45 @@
+# CozyGPU desktop variant of ltx-2.5 (branch feature/ltx-2-5, models/ltx-2.5): the same five weights, the same
+# core-node graphs (no custom nodes, no LoRAs). Nothing is removed — the shared image is already SFW; this is a
+# `-cozy` name so the desktop catalog pins its own tags and the CozyGPU volume-mode handler (build.sh's
+# .worker-runtime overlay from this branch) ships in it.
+# REQUIREMENTS: the cu130 base with ComfyUI >= 0.45.0 (int8_convrot needs CUDA 13 for comfy-kitchen's kernels):
+# build with --namespace cozygpu --base-tag 2026-11-12-0414-394d2d2, like minimax-h3-cozy.
+# HUGGINGFACE_ACCESS_TOKEN must belong to an account that accepted the gated Lightricks/LTX-2.5 repo.
+name: ltx-2.5-cozy
+
+# LTX-2.5 (Lightricks, 22B, video + audio) on ComfyUI core nodes only: the official
+# "Text to Video (LTX-2.5)" / "Image to Video (LTX-2.5)" blueprints in
+# Comfy-Org/workflow_templates use UNETLoader, CLIPLoader(type ltxv), VAELoader,
+# LTXVDualCFGGuider, LTXVLatentUpsampler etc. — all in ComfyUI >= 0.45.0, which the
+# 2026-11-12 cu130 base ships. No custom nodes.
+#
+# Weights: the ComfyUI int8 + convrot pack from the gated Lightricks/LTX-2.5 repo
+# (HUGGINGFACE_ACCESS_TOKEN must belong to an account that accepted the gate).
+# int8_convrot needs CUDA 13 for comfy-kitchen's kernels (cu130 base), like minimax-h3.
+# The server (server/models/ltx-2-5.js) runs the distilled transformer in two stages:
+# 8 steps at half size, x2 latent upscale, 3 refine steps.
+
+model_downloads:
+  - source: hf
+    repo_id: Lightricks/LTX-2.5
+    filename: diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors
+    dest: /comfyui/models/diffusion_models/
+  - source: hf
+    repo_id: Lightricks/LTX-2.5
+    filename: text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors
+    dest: /comfyui/models/text_encoders/
+  - source: hf
+    repo_id: Lightricks/LTX-2.5
+    filename: vae/ltx-2.5-video-vae-bf16.safetensors
+    dest: /comfyui/models/vae/
+  - source: hf
+    repo_id: Lightricks/LTX-2.5
+    filename: vae/ltx-2.5-audio-vae-bf16.safetensors
+    dest: /comfyui/models/vae/
+  - source: hf
+    repo_id: Lightricks/LTX-2.5
+    filename: latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors
+    dest: /comfyui/models/latent_upscale_models/
+
+output:
+  type: video   # SaveVideo emits under ComfyUI's "videos" history key
