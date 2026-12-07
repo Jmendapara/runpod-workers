@@ -269,6 +269,9 @@ build_base() {
 build_trainer() {
     local name="$1"
     local dockerfile="trainers/${name}/Dockerfile"
+    # A variant whose Dockerfile is a symlink to another trainer's (trellis2-4b-cozy -> trellis2-4b): BuildKit does
+    # not follow it, so build from the file it points at. The image still takes this target's name.
+    if [ -L "${dockerfile}" ]; then dockerfile="trainers/${name}/$(readlink "${dockerfile}")"; fi
     local tag="${IMAGE_NAMESPACE}/${name}-runpod-worker:${BUILD_TAG}"
 
     local secret_args=()
