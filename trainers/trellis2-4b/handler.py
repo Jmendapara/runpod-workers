@@ -454,6 +454,26 @@ def run_job(job: dict) -> dict:
 TOO_SLOW = "building this 3D model took too long — try again, or use Standard quality"
 
 
+def failure_context(exc: BaseException) -> str:
+    """ on <GPU> sm_<cc> at <file>:<line> — which GPU and which of the worker's own frames a failure came from,
+    so a CUDA error ("no kernel image", an illegal access) can be placed without the worker's log."""
+    parts = []
+    try:
+        import torch
+
+        major, minor = torch.cuda.get_device_capability(0)
+        parts.append(f" on {torch.cuda.get_device_name(0)} sm_{major}{minor}")
+    except Exception:  # noqa: BLE001 — the context itself must never fail the answer
+        pass
+    frames = traceback.extract_tb(exc.__traceback__)
+    ours = [f for f in frames if "/site-packages/" not in f.filename and "/lib/python" not in f.filename]
+    for f in (ours[-1:] + frames[-1:]) if frames else []:
+        where = f"{os.path.basename(f.filename)}:{f.lineno}"
+        if where not in "".join(parts):
+            parts.append(f" at {where}")
+    return "".join(parts)
+
+
 def handler(job: dict) -> dict:
     # The job runs on a thread so a hang anywhere (a CUDA call cannot be interrupted) still answers before
     # RunPod's timeout. refresh_worker: RunPod replaces this worker afterwards, which ends the stuck thread;
@@ -477,7 +497,7 @@ def handler(job: dict) -> dict:
         traceback.print_exc()
         if isinstance(exc, torch.cuda.OutOfMemoryError):
             return {"error": "the GPU ran out of memory on this picture — try Standard quality", "refresh_worker": True}
-        return {"error": f"3D generation failed: {type(exc).__name__}: {exc}"[:500], "refresh_worker": True}
+        return {"error": f"3D generation failed{failure_context(exc)}: {type(exc).__name__}: {exc}"[:500], "refresh_worker": True}
     finally:
         pool.shutdown(wait=False)
 
