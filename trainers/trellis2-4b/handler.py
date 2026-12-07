@@ -18,8 +18,10 @@ Output:
     "pictures": int, and with several pictures "together_steps": int, "generate_timings": { stage: seconds }
     and "input_views": [{ theta, phi, match }] — where each picture is seen on the model }
 
-R2 is required (a GLB is tens of MB): BUCKET_ENDPOINT_URL, BUCKET_ACCESS_KEY_ID,
+Hosted (OpenSourceGen): R2 (a GLB is tens of MB): BUCKET_ENDPOINT_URL, BUCKET_ACCESS_KEY_ID,
 BUCKET_SECRET_ACCESS_KEY, R2_BUCKET_NAME (+ optional R2_INPUT_BUCKET_NAME).
+CozyGPU (no R2 env at all): pictures arrive inline or on the network volume and outputs go back as base64 or
+volume keys (cozy.py). The two never mix: R2 is used whenever it is configured.
 """
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ import runpod  # noqa: E402
 from runpod.serverless.modules.rp_progress import _thread_target as send_progress  # noqa: E402  (runpod is pinned)
 
 from worker_config import InputError, JobSpec, output_key, parse_input  # noqa: E402
+import cozy  # noqa: E402
 import multi_image  # noqa: E402
 import picture as picture_prep  # noqa: E402
 import views  # noqa: E402
@@ -116,6 +119,14 @@ def s3_client():
             config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, retries={"max_attempts": 5, "mode": "standard"}),
         )
     return _s3
+
+
+R2_ENV = ("BUCKET_ENDPOINT_URL", "BUCKET_ACCESS_KEY_ID", "BUCKET_SECRET_ACCESS_KEY", "R2_BUCKET_NAME")
+
+
+def r2_configured() -> bool:
+    """Hosted mode (R2) when every R2 var is set; CozyGPU volume mode when none is."""
+    return all(_env(n) for n in R2_ENV)
 
 
 def upload(path: str, key: str, content_type: str) -> str:
@@ -346,6 +357,17 @@ def run_job(job: dict) -> dict:
             update.start()
             updates.append(update)
 
+    # CozyGPU: pictures named "cozy:<index>" come from the job's own `images` / `volume_inputs` (cozy.py),
+    # and with no R2 configured the outputs go back as base64 or volume keys.
+    cozy_mode = not r2_configured()
+    cozy_sources = cozy.picture_sources(job.get("input") or {}) if any(cozy.is_cozy_key(k) for k in spec.image_r2_keys) else {}
+    volume = cozy.load_volume_marker() if cozy_mode else None
+
+    def put_output(path: str, filename: str, key: str, content_type: str) -> dict:
+        if cozy_mode:
+            return cozy.output_item(path, filename, job_id, volume)
+        return {"type": "s3_url", "data": upload(path, key, content_type), "r2_key": key, "filename": filename}
+
     pipeline, envmap = load()
     work = tempfile.mkdtemp(prefix="trellis2-")
     try:
@@ -353,7 +375,10 @@ def run_job(job: dict) -> dict:
         pictures = []
         for i, key in enumerate(spec.image_r2_keys):
             src = os.path.join(work, f"input{i}")
-            download_input(key, src)
+            if cozy.is_cozy_key(key):
+                cozy.fetch_picture(key, cozy_sources, src)
+            else:
+                download_input(key, src)
             try:
                 pictures.append(cut_out(pipeline, open_picture(src)))
             except InputError as exc:
@@ -399,8 +424,7 @@ def run_job(job: dict) -> dict:
             mp4 = os.path.join(work, "turntable.mp4")
             meta = render_turntable(mesh, envmap, mp4, yaw0)
             key = output_key(f"{tag}.mp4", job_id, spec.uid)
-            url = upload(mp4, key, "video/mp4")
-            result["videos"] = [{"type": "s3_url", "data": url, "r2_key": key, "filename": f"{tag}.mp4", **meta}]
+            result["videos"] = [{**put_output(mp4, f"{tag}.mp4", key, "video/mp4"), **meta}]
             stage("turntable", t)
 
         t = time.time()
@@ -412,13 +436,13 @@ def run_job(job: dict) -> dict:
 
         t = time.time()
         key = output_key(f"{tag}.glb", job_id, spec.uid)
-        url = upload(glb_path, key, "model/gltf-binary")
         result["models"] = [{
-            "type": "s3_url", "data": url, "r2_key": key, "filename": f"{tag}.glb", "format": "glb",
+            **put_output(glb_path, f"{tag}.glb", key, "model/gltf-binary"), "format": "glb",
             "bytes": os.path.getsize(glb_path), "view": view, **counts,
         }]
         stage("upload", t, report=False)
-        log(f"job {job_id}: {spec.quality} pictures={len(pictures)} seed={spec.seed} faces={counts['faces']} glb={result['models'][0]['bytes'] / 1e6:.1f} MB timings={timings}")
+        log(f"job {job_id}: {spec.quality} pictures={len(pictures)} seed={spec.seed} faces={counts['faces']} glb={result['models'][0]['bytes'] / 1e6:.1f} MB "
+            f"{'cozy ' + (('volume ' + volume['volume_id']) if volume else 'inline') if cozy_mode else 'r2'} timings={timings}")
         return result
     finally:
         for update in updates:
@@ -441,7 +465,7 @@ def handler(job: dict) -> dict:
     except FutureTimeout:
         log(f"job {job.get('id')}: no result after {JOB_DEADLINE_S + 30}s — answering and recycling the worker")
         return {"error": TOO_SLOW, "refresh_worker": True}
-    except InputError as exc:
+    except (InputError, cozy.CozyInputError) as exc:
         log(f"job {job.get('id')}: refused: {exc}")
         return {"error": str(exc)}
     except BakeTooSlow as exc:
