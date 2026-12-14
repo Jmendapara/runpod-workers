@@ -1,0 +1,47 @@
+name: ideogram-4.6-dev
+
+# Ideogram 4.6 dev (open weights, 2026-12-09): text-to-image and image edit, the graphs of
+# Comfy-Org's templates image_ideogram_4_6_text_to_image / image_ideogram_4_6_image_edit.
+# Every node is core ComfyUI, but only from v0.48.0 (Ideogram46MagicPrompt, Ideogram46Snapback,
+# the Ideogram4Scheduler alpha input, ResizeImageMaskNode "stretch to multiple"), newer than
+# any base so far: upgrade-comfyui.py moves this image's ComfyUI to that tag, so the shared
+# base stays as it is for every other model.
+#
+# No classifier-free guidance: one pass a step, 12 steps (BasicGuider). The magic prompt LoRA
+# turns the prompt into the JSON caption 4.6 reads (Ideogram46MagicPrompt, text generation on
+# the text encoder); the edit graph sends the source picture through ReferenceMultiLatent and
+# restores what the edit left alone with Ideogram46Snapback.
+#
+# The ideogram-ai repo is gated ("auto": accept the licence and access is granted): the build's
+# HF token must belong to an account that accepted it (Jmendapara did, 2026-12-09).
+
+model_downloads:
+  # ---------- Ideogram 4.6 dev diffusion model (int8_convrot, 9.6 GB; needs the cu130 base) ----------
+  - source: hf
+    repo_id: ideogram-ai/Ideogram-4.6-dev-Comfy
+    filename: diffusion_models/ideogram_4.6_int8_convrot.safetensors
+    dest: /comfyui/models/diffusion_models/
+
+  # ---------- Magic prompt LoRA (applied to the text encoder only) ----------
+  - source: hf
+    repo_id: ideogram-ai/Ideogram-4.6-dev-Comfy
+    filename: loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors
+    dest: /comfyui/models/loras/
+
+  # ---------- Text encoder: stock Qwen3-VL-8B (CLIPLoader type=ideogram4) ----------
+  - source: hf
+    repo_id: Comfy-Org/Qwen3-VL
+    filename: text_encoders/qwen3vl_8b_int8_convrot.safetensors
+    dest: /comfyui/models/text_encoders/
+
+  # ---------- VAE (flux2 family) ----------
+  - source: hf
+    repo_id: Comfy-Org/flux2-dev
+    filename: split_files/vae/flux2-vae.safetensors
+    dest: /comfyui/models/vae/
+
+post_install:
+  - upgrade-comfyui.py
+
+output:
+  type: image

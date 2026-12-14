@@ -1,0 +1,44 @@
+# CozyGPU desktop variant of ideogram-4.6-dev: identical weights, graphs and build (nothing removed — the four
+# files are SFW). A `-cozy` name so the desktop catalog pins its own tags and the CozyGPU volume-mode handler
+# (build.sh's .worker-runtime overlay from this branch) ships in it.
+# REQUIREMENTS: the cu130 base (int8_convrot needs CUDA 13 for comfy-kitchen's kernels); upgrade-comfyui.py moves
+# this image's ComfyUI to v0.48.0 (Ideogram46MagicPrompt / Ideogram46Snapback). Build with
+# --namespace cozygpu --base-tag 2026-11-12-0414-394d2d2, like ltx-2.5-cozy.
+# The ideogram-ai repo is gated: HUGGINGFACE_ACCESS_TOKEN must belong to an account that accepted it (Jmendapara).
+name: ideogram-4.6-dev-cozy
+
+# Ideogram 4.6 dev (open weights, 2026-12-09): text-to-image and image edit, the graphs of
+# Comfy-Org's templates image_ideogram_4_6_text_to_image / image_ideogram_4_6_image_edit (the app
+# builds them in service/models/ideogram-4-6-dev.js). No classifier-free guidance: 12 steps,
+# BasicGuider. The magic prompt LoRA writes the JSON caption 4.6 reads (text encoder only).
+
+model_downloads:
+  # ---------- Ideogram 4.6 dev diffusion model (int8_convrot, 9.6 GB; needs the cu130 base) ----------
+  - source: hf
+    repo_id: ideogram-ai/Ideogram-4.6-dev-Comfy
+    filename: diffusion_models/ideogram_4.6_int8_convrot.safetensors
+    dest: /comfyui/models/diffusion_models/
+
+  # ---------- Magic prompt LoRA (applied to the text encoder only) ----------
+  - source: hf
+    repo_id: ideogram-ai/Ideogram-4.6-dev-Comfy
+    filename: loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors
+    dest: /comfyui/models/loras/
+
+  # ---------- Text encoder: stock Qwen3-VL-8B (CLIPLoader type=ideogram4) ----------
+  - source: hf
+    repo_id: Comfy-Org/Qwen3-VL
+    filename: text_encoders/qwen3vl_8b_int8_convrot.safetensors
+    dest: /comfyui/models/text_encoders/
+
+  # ---------- VAE (flux2 family) ----------
+  - source: hf
+    repo_id: Comfy-Org/flux2-dev
+    filename: split_files/vae/flux2-vae.safetensors
+    dest: /comfyui/models/vae/
+
+post_install:
+  - upgrade-comfyui.py
+
+output:
+  type: image
