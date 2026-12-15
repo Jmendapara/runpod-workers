@@ -1,0 +1,73 @@
+name: moss-image
+
+# MOSS-Image (OpenMOSS, Apache 2.0, https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT): a
+# ~5B single-stream DiT with a Qwen3.5-9B text encoder and the FLUX.2 VAE. Text to image, plus
+# instruction editing through the Moss-Image-Edit LoRA (chinoll/Moss-Image-Edit, rehosted by
+# Comfy-Org). Repackaged for ComfyUI by Comfy-Org (https://huggingface.co/Comfy-Org/MOSS-Image);
+# the graphs follow Comfy-Org's templates image_moss_image_t2i.json / image_moss_image_edit.json:
+#
+#   t2i:  UNETLoader(SFT) -> SkipLayerGuidanceDiTSimple(layer 22) -> KSampler (cfg ~3)
+#         CLIPLoader(type=moss_image) -> CLIPTextEncode (positive / negative)
+#         EmptyFlux2LatentImage -> VAEDecode(flux2 VAE)
+#   edit: + LoraLoaderModelOnly(edit LoRA) and TextEncodeMOSSImageEdit (edit_format
+#         Moss-Image-Edit, the pictures as reference latents, up to 4) for both prompts
+#
+# Every node is ComfyUI CORE (comfy_extras/nodes_moss_image.py, since v0.43.0): the cu130 base
+# with ComfyUI 0.45.0 (2026-11-12-0414-394d2d2) runs it. The int8_convrot / w4a8 weights need
+# CUDA 13 for comfy-kitchen's kernels. Graphs are built server-side (opensourcegen + pixel-dream
+# server/models/moss-image.js); edit pictures arrive as r2_inputs targeting LoadImage nodes.
+#
+# All files are public (no HF token).
+
+model_downloads:
+  # ---------- Diffusion model: MOSS-Image SFT (the instruction-tuned checkpoint) ----------
+  # int8 convrot (5.4 GB, the templates' pick) and bf16 (10.2 GB, "higher precision, slower");
+  # both baked so the apps can pick per quality test (unet_name is a graph parameter).
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: diffusion_models/moss_image_sft_int8_convrot.safetensors
+    dest: /comfyui/models/diffusion_models/
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: diffusion_models/moss_image_sft_bf16.safetensors
+    dest: /comfyui/models/diffusion_models/
+
+  # ---------- Text encoder: Qwen3.5-9B (CLIPLoader type=moss_image), w4a8 GPTQ, 7.3 GB ----------
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: text_encoders/qwen3.5_9b_w4a8_gptq.safetensors
+    dest: /comfyui/models/text_encoders/
+
+  # ---------- VAE: FLUX.2, small decoder (what MOSS-Image ships) and the full one ----------
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: vae/flux2-vae_small.safetensors
+    dest: /comfyui/models/vae/
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: vae/flux2-vae.safetensors
+    dest: /comfyui/models/vae/
+
+  # ---------- Edit LoRA (Moss-Image-Edit, rank 64, 297 MB; sha256 17a48b8c...) ----------
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: loras/moss_image_edit_lora_rank_64_bf16.safetensors
+    dest: /comfyui/models/loras/
+
+  # ---------- NSFW Uncensored LoRA (axiomofmind, Apache 2.0; trigger "moss_xvstyle") ----------
+  # Applied server-side by the apps when a prompt reads as sexual. ComfyUI-keyed variants
+  # (diffusion_model.* keys; the root PEFT file would not load). Focused 1,750-step checkpoint
+  # (default, start at 0.8; sha256 4480e315...) and the original 2,000-step one (0.7;
+  # sha256 f766c577...), renamed so both fit in models/loras.
+  - source: hf
+    repo_id: axiomofmind/Moss-image-nsfw-uncensored-lora
+    filename: MOSS-Image-NSFW-Uncensored-LoRA-ComfyUI.safetensors
+    dest: /comfyui/models/loras/
+  - source: hf
+    repo_id: axiomofmind/Moss-image-nsfw-uncensored-lora
+    filename: original-checkpoint-2000/MOSS-Image-NSFW-Uncensored-LoRA-ComfyUI.safetensors
+    dest: /comfyui/models/loras/
+    rename: MOSS-Image-NSFW-Uncensored-LoRA-ComfyUI-original-2000.safetensors
+
+output:
+  type: image
