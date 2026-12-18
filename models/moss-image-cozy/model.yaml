@@ -1,0 +1,68 @@
+# CozyGPU desktop variant of models/moss-image (feature/moss-image, a62bc3e): MOSS-Image text-to-image AND
+# 1..4-picture edit, slimmed to the four files the app's graphs load. A `-cozy` name so the desktop catalog pins
+# its own tags and the CozyGPU volume-mode handler (build.sh's .worker-runtime overlay from this branch) ships in it.
+#
+# Removed vs models/moss-image (about 11 GB smaller):
+#   * the two extra LoRA files from axiomofmind/Moss-image-nsfw-uncensored-lora: a desktop image never carries
+#     them, and the app's graphs never name them.
+#   * diffusion_models/moss_image_sft_bf16.safetensors (10.2 GB) and vae/flux2-vae.safetensors (336 MB): the
+#     app's builder names the int8 checkpoint and the small VAE only (service/models/moss-image.js
+#     MOSS_IMAGE_FILES). If a graph ever names either file, ComfyUI fails validation with "Value not in list".
+#
+# REQUIREMENTS: a base built with ComfyUI >= v0.43.0 (comfy_extras/nodes_moss_image.py) on CUDA 13 (the
+# int8_convrot / w4a8 weights need comfy-kitchen's CUDA kernels): build with
+# --namespace cozygpu --base-tag 2026-11-12-0414-394d2d2 (jmendapara/runpod-worker-base, ComfyUI 0.45.0, cu130),
+# like minimax-h3-image-cozy. No custom nodes, no post_install.
+#
+# Sizing: about 13.3 GB of weights (DiT 5.4 + text encoder 7.3 + VAE 0.25 + edit LoRA 0.3). The hosted image
+# runs a 4-picture edit in 24 GB (RTX 4090).
+#
+# LICENSE: MOSS-Image is Apache 2.0 (OpenMOSS-Team/MOSS-Image-SFT; Comfy-Org/MOSS-Image is tagged apache-2.0).
+# The edit LoRA comes from chinoll/Moss-Image-Edit, whose README puts its project code under GPLv3 and gives the
+# weights no license tag; the file baked here is Comfy-Org's rehost.
+name: moss-image-cozy
+
+# MOSS-Image (OpenMOSS, https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT): a ~5B single-stream DiT with a
+# Qwen3.5-9B text encoder and the FLUX.2 VAE. Text to image, plus instruction editing through the
+# Moss-Image-Edit LoRA. Repackaged for ComfyUI by Comfy-Org (https://huggingface.co/Comfy-Org/MOSS-Image); the
+# graphs follow Comfy-Org's templates image_moss_image_t2i.json / image_moss_image_edit.json:
+#
+#   t2i:  UNETLoader(SFT) -> SkipLayerGuidanceDiTSimple(layer 22) -> KSampler (25 steps, cfg 2.5, er_sde)
+#         CLIPLoader(type=moss_image) -> [TextGenerateV2 prompt writer] -> CLIPTextEncode (positive / negative)
+#         EmptyFlux2LatentImage -> VAEDecode(flux2 VAE, small decoder)
+#   edit: + LoraLoaderModelOnly(edit LoRA) and TextEncodeMOSSImageEdit (edit_format Moss-Image-Edit, the
+#         pictures as reference latents, up to 4) for both prompts
+#
+# Every node is ComfyUI CORE. The prompt writer runs on the model's own text encoder, so it needs no extra file.
+# Graphs are built by the app (cozygpu service/models/moss-image.js); edit pictures arrive inline or from the
+# volume, targeting LoadImage nodes.
+#
+# All files are public (no HF token).
+
+model_downloads:
+  # ---------- Diffusion model: MOSS-Image SFT, int8 convrot (5.4 GB, the templates' pick) ----------
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: diffusion_models/moss_image_sft_int8_convrot.safetensors
+    dest: /comfyui/models/diffusion_models/
+
+  # ---------- Text encoder: Qwen3.5-9B (CLIPLoader type=moss_image), w4a8 GPTQ, 7.3 GB ----------
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: text_encoders/qwen3.5_9b_w4a8_gptq.safetensors
+    dest: /comfyui/models/text_encoders/
+
+  # ---------- VAE: FLUX.2, small decoder (what MOSS-Image ships), 250 MB ----------
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: vae/flux2-vae_small.safetensors
+    dest: /comfyui/models/vae/
+
+  # ---------- Edit LoRA (Moss-Image-Edit, rank 64, 297 MB) ----------
+  - source: hf
+    repo_id: Comfy-Org/MOSS-Image
+    filename: loras/moss_image_edit_lora_rank_64_bf16.safetensors
+    dest: /comfyui/models/loras/
+
+output:
+  type: image
