@@ -313,6 +313,7 @@ their siblings minus anything the desktop app must never ship:
 | `ltx-2.3-cozy` | the Extend Video and LipDub sets (weights, node packs, post_install) and the full distilled checkpoint — only the T2V / I2V set stays |
 | `ideogram-4-cozy`, `pixel-dit-cozy`, `scail-2-cozy`, `wan-animate-cozy`, `omni-cozy`, `ace-step-1.5-cozy` | nothing — same contents, `-cozy` name so the app pins its own tags |
 | `ideogram-4.6-dev-cozy` | nothing — same four weights and ComfyUI v0.48.0 upgrade as `ideogram-4.6-dev` (cu130 base `2026-11-12-0414-394d2d2`) |
+| `moss-image-cozy` | the two extra LoRA files, the bf16 checkpoint (10.2 GB) and the full VAE: the graph loads the int8 DiT, the w4a8 text encoder, the small VAE and the edit LoRA only (≈ 13.3 GB; cu130 base `2026-11-12-0414-394d2d2`, core nodes) |
 
 Build the variants whose shared image is still on the cu128 base with
 `BASE_TAG=2026-07-07-1526-510c57c` (see "Base image compatibility"): every
@@ -321,6 +322,9 @@ Build the variants whose shared image is still on the cu128 base with
 
 `ideogram-4.6-dev-cozy` needs ComfyUI v0.48.0, which its `upgrade-comfyui.py` installs over the 0.45.0 base (only in
 that image): build it with `--base-tag 2026-11-12-0414-394d2d2` too.
+
+`moss-image-cozy` runs on that 0.45.0 base as it is (its nodes are core since ComfyUI v0.43.0): build it with
+`--base-tag 2026-11-12-0414-394d2d2`.
 
 `minimax-h3-cozy` and `minimax-h3-image-cozy` need ComfyUI >= 0.45.0 (`MiniMaxH3ImageConditioning`,
 `RelayVSRConditioning` / `VSRDecode`): build them with `--base-tag 2026-11-12-0414-394d2d2` (the cu130
