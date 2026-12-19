@@ -203,6 +203,90 @@ def test_copy_that_hangs_does_not_hold_up_the_output():
         collectors.VOLUME_COPY_TIMEOUT_S = orig_timeout
 
 
+def test_a_volume_that_hangs_costs_a_job_one_wait_not_one_per_output():
+    import threading
+    import time
+
+    release = threading.Event()
+    orig_write, orig_timeout = collectors._write_volume_output, collectors.VOLUME_COPY_TIMEOUT_S
+    calls = []
+
+    def stuck(_bytes, filename, *_a, **_k):
+        calls.append(filename)
+        release.wait(10)
+        raise OSError("volume never answered")
+
+    collectors._write_volume_output = stuck
+    collectors.VOLUME_COPY_TIMEOUT_S = 0.3
+    try:
+        with _Volume(marker=MARKER):
+            started = time.monotonic()
+            out = _harvest({f"a_0000{i}_.png": SMALL for i in range(1, 5)}, job_id="job-batch")
+            took = time.monotonic() - started
+            assert len(out["images"]) == 4
+            assert all(i["type"] == "base64" and "volume_copy" not in i for i in out["images"])
+            assert calls == ["a_00001_.png"], f"every output waited for the stuck volume: {calls}"
+            assert took < 1.0, f"a batch of four waited {took:.1f} s (one wait is 0.3 s)"
+            # The next job starts fresh: one hang is not held against the volume for ever.
+            collectors._write_volume_output = orig_write
+            nxt = _harvest({"b.png": SMALL}, job_id="job-next")
+            assert nxt["images"][0]["volume_copy"]["key"] == "cozygpu/outputs/job-next/b.png"
+    finally:
+        release.set()
+        collectors._write_volume_output = orig_write
+        collectors.VOLUME_COPY_TIMEOUT_S = orig_timeout
+
+
+def test_slow_copies_of_one_job_stop_at_the_job_budget():
+    import time
+
+    orig_write, orig_budget = collectors._write_volume_output, collectors.VOLUME_COPY_JOB_BUDGET_S
+
+    def slow(*a, **k):
+        time.sleep(0.15)
+        return orig_write(*a, **k)
+
+    collectors._write_volume_output = slow
+    collectors.VOLUME_COPY_JOB_BUDGET_S = 0.25
+    try:
+        with _Volume(marker=MARKER):
+            started = time.monotonic()
+            out = _harvest({f"a_0000{i}_.png": SMALL for i in range(1, 6)}, job_id="job-slow")
+            took = time.monotonic() - started
+            copied = [i for i in out["images"] if "volume_copy" in i]
+            assert len(out["images"]) == 5 and all(i["type"] == "base64" for i in out["images"])
+            # The first copy fits (0.15 s of 0.25 s); the second gets the 0.10 s that is left, which is not enough;
+            # the other three do not wait at all. Without the budget all five would be copied, in 0.75 s.
+            assert len(copied) == 1, f"{len(copied)} copies within a 0.25 s budget at 0.15 s each"
+            assert took < 0.6, f"the job waited {took:.2f} s for its copies, the budget is 0.25 s"
+    finally:
+        collectors._write_volume_output = orig_write
+        collectors.VOLUME_COPY_JOB_BUDGET_S = orig_budget
+
+
+def test_no_thread_to_be_had_returns_the_output_without_a_copy():
+    import threading
+
+    real_thread = threading.Thread
+
+    class NoThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    collectors.threading.Thread = NoThread
+    try:
+        with _Volume(marker=MARKER):
+            out = _harvest({"small.png": SMALL}, job_id="job-no-thread")
+            [item] = out["images"]
+            assert item["type"] == "base64" and "volume_copy" not in item
+            assert "errors" not in out
+    finally:
+        collectors.threading.Thread = real_thread
+
+
 def _old_dir(vol, name, age_s, files=()):
     path = vol.path("cozygpu", "outputs", name)
     os.makedirs(path)

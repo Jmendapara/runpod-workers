@@ -46,6 +46,12 @@ VOLUME_OUTPUTS_PREFIX = "cozygpu/outputs"
 # job that ran and was billed. The app deletes the copy once it has saved the result.
 # The copy must never cost the job: a failed or slow write is logged and skipped.
 VOLUME_COPY_TIMEOUT_S = 20.0
+# One job waits for its copies VOLUME_COPY_TIMEOUT_S once, not once per output: after a
+# copy that did not finish in time, the job's other outputs go back without one (a batch
+# of four pictures on a volume that hangs costs 20 s, not 80). Copies that do finish may
+# add up to VOLUME_COPY_JOB_BUDGET_S for one job; past that the rest go without.
+VOLUME_COPY_JOB_BUDGET_S = 60.0
+_copy_clock = {"job_id": None, "spent": 0.0, "gave_up": False}
 # The app deletes a job's files once it has them, through RunPod's S3 API, which can leave
 # the job's (now empty) folder behind. With a folder per job that would grow without end,
 # so each job removes a few folders that have been empty for a while. Only ever rmdir:
@@ -236,7 +242,10 @@ class CollectorSet:
 
         if volume is not None:
             # Off the job's clock: the response does not wait for it, and it dies with the worker.
-            threading.Thread(target=prune_empty_output_dirs, name="cozygpu-output-prune", daemon=True).start()
+            try:
+                threading.Thread(target=prune_empty_output_dirs, name="cozygpu-output-prune", daemon=True).start()
+            except RuntimeError:  # no new thread to be had: the next job tidies up
+                pass
 
         if errors:
             result["errors"] = errors
@@ -342,6 +351,12 @@ def _keep_volume_copy(file_bytes: bytes, filename: str, job_id: str, volume: dic
     not hold up a result that is already in hand). The write runs on a daemon thread
     for that reason; one that is still stuck dies with the worker.
     """
+    if _copy_clock["job_id"] != job_id:
+        _copy_clock.update(job_id=job_id, spent=0.0, gave_up=False)
+    left = min(VOLUME_COPY_TIMEOUT_S, VOLUME_COPY_JOB_BUDGET_S - _copy_clock["spent"])
+    if _copy_clock["gave_up"] or left <= 0:
+        return None  # said once, when this job's copies were given up
+
     box: dict = {}
 
     def write() -> None:
@@ -351,15 +366,32 @@ def _keep_volume_copy(file_bytes: bytes, filename: str, job_id: str, volume: dic
             box["error"] = exc
 
     thread = threading.Thread(target=write, name="cozygpu-volume-copy", daemon=True)
-    thread.start()
-    thread.join(VOLUME_COPY_TIMEOUT_S)
-    if thread.is_alive():
+    started = time.monotonic()
+    try:
+        thread.start()
+    except RuntimeError as exc:  # no new thread to be had (copies still stuck from earlier jobs)
         print(
-            f"worker-comfyui - WARNING: copying {filename} to the network volume took over "
-            f"{VOLUME_COPY_TIMEOUT_S:.0f} s; returning it without a copy",
+            f"worker-comfyui - WARNING: could not start the copy of {filename} to the network "
+            f"volume ({exc}); returning it without a copy",
             flush=True,
         )
         return None
+    thread.join(left)
+    _copy_clock["spent"] += time.monotonic() - started
+    if thread.is_alive():
+        _copy_clock["gave_up"] = True
+        print(
+            f"worker-comfyui - WARNING: copying {filename} to the network volume took over "
+            f"{left:.0f} s; returning it and this job's other outputs without a copy",
+            flush=True,
+        )
+        return None
+    if _copy_clock["spent"] >= VOLUME_COPY_JOB_BUDGET_S:
+        print(
+            f"worker-comfyui - WARNING: this job's copies to the network volume took "
+            f"{_copy_clock['spent']:.0f} s in all; its other outputs go back without one",
+            flush=True,
+        )
     if "item" not in box:
         print(
             f"worker-comfyui - WARNING: could not keep a copy of {filename} on the network "
