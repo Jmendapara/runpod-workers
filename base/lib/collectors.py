@@ -7,6 +7,9 @@ Response shapes per item:
   * bucket configured            → {"type": "s3_url", "data": <presigned url>}
   * no bucket, CozyGPU volume
     marker + file > threshold    → {"type": "volume", "key": ..., "volume_id": ...}
+  * no bucket, CozyGPU volume
+    marker + file ≤ threshold    → {"type": "base64", "data": ..., "volume_copy": {...}}
+                                   (the same bytes are also kept on the volume)
   * otherwise                    → {"type": "base64", "data": ...}
 """
 from __future__ import annotations
@@ -14,6 +17,8 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -35,6 +40,25 @@ VOLUME_MARKER_FILENAME = ".cozygpu-volume.json"
 # Outputs land at <mount>/cozygpu/outputs/<job_id>/<filename>; the app reads them
 # back by key through the same S3 API and knows which volume from the response.
 VOLUME_OUTPUTS_PREFIX = "cozygpu/outputs"
+# An inline (base64) output is ALSO kept on the volume, under the same key a large one
+# would have. RunPod drops a job's result 30 minutes after it ends; an app that was
+# closed or asleep for longer then finds the output on the volume instead of losing a
+# job that ran and was billed. The app deletes the copy once it has saved the result.
+# The copy must never cost the job: a failed or slow write is logged and skipped.
+VOLUME_COPY_TIMEOUT_S = 20.0
+# One job waits for its copies VOLUME_COPY_TIMEOUT_S once, not once per output: after a
+# copy that did not finish in time, the job's other outputs go back without one (a batch
+# of four pictures on a volume that hangs costs 20 s, not 80). Copies that do finish may
+# add up to VOLUME_COPY_JOB_BUDGET_S for one job; past that the rest go without.
+VOLUME_COPY_JOB_BUDGET_S = 60.0
+_copy_clock = {"job_id": None, "spent": 0.0, "gave_up": False}
+# The app deletes a job's files once it has them, through RunPod's S3 API, which can leave
+# the job's (now empty) folder behind. With a folder per job that would grow without end,
+# so each job removes a few folders that have been empty for a while. Only ever rmdir:
+# a folder with anything in it is left alone.
+OUTPUT_DIR_PRUNE_AGE_S = 60 * 60
+OUTPUT_DIR_PRUNE_MAX = 50
+OUTPUT_DIR_PRUNE_BUDGET_S = 2.0
 
 
 # Type aliases
@@ -124,7 +148,8 @@ class CollectorSet:
         if volume is not None:
             print(
                 f"worker-comfyui - CozyGPU volume {volume['volume_id']} ({volume['data_center']}) "
-                f"detected: outputs over {VOLUME_RETURN_THRESHOLD_BYTES} bytes return as volume keys",
+                f"detected: outputs over {VOLUME_RETURN_THRESHOLD_BYTES} bytes return as volume keys, "
+                f"smaller ones inline with a copy kept on the volume",
                 flush=True,
             )
 
@@ -215,6 +240,13 @@ class CollectorSet:
                     flush=True,
                 )
 
+        if volume is not None:
+            # Off the job's clock: the response does not wait for it, and it dies with the worker.
+            try:
+                threading.Thread(target=prune_empty_output_dirs, name="cozygpu-output-prune", daemon=True).start()
+            except RuntimeError:  # no new thread to be had: the next job tidies up
+                pass
+
         if errors:
             result["errors"] = errors
         return result
@@ -243,17 +275,57 @@ def load_volume_marker() -> dict | None:
     return {"volume_id": volume_id.strip(), "data_center": data_center.strip()}
 
 
+def prune_empty_output_dirs(now: float | None = None) -> int:
+    """Remove job folders under <mount>/cozygpu/outputs/ that have been empty for a while.
+
+    Returns how many went. Bounded (OUTPUT_DIR_PRUNE_MAX folders, OUTPUT_DIR_PRUNE_BUDGET_S)
+    and silent on every error: housekeeping never touches a job. os.rmdir only removes an
+    empty folder, so a job's files cannot be lost here; the age keeps it away from a folder
+    another worker made a moment ago and is about to write into.
+    """
+    root = os.path.join(RUNPOD_VOLUME_DIR, VOLUME_OUTPUTS_PREFIX)
+    now = time.time() if now is None else now
+    deadline = time.monotonic() + OUTPUT_DIR_PRUNE_BUDGET_S
+    removed = 0
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if removed >= OUTPUT_DIR_PRUNE_MAX or time.monotonic() > deadline:
+                    break
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if now - entry.stat(follow_symlinks=False).st_mtime < OUTPUT_DIR_PRUNE_AGE_S:
+                        continue
+                    os.rmdir(entry.path)
+                    removed += 1
+                except OSError:
+                    continue  # not empty, already gone, or not ours to remove
+    except OSError:
+        return removed
+    if removed:
+        print(f"worker-comfyui - Removed {removed} empty output folder(s) from the network volume", flush=True)
+    return removed
+
+
 def _write_volume_output(file_bytes: bytes, filename: str, job_id: str, volume: dict) -> dict:
     """Write one output under <mount>/cozygpu/outputs/<job_id>/ and build its response item."""
     leaf = os.path.basename(filename)
     key = f"{VOLUME_OUTPUTS_PREFIX}/{job_id}/{leaf}"
     dest = os.path.join(RUNPOD_VOLUME_DIR, VOLUME_OUTPUTS_PREFIX, job_id, leaf)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
     # Temp + rename so the app can never read a half-written file at the final key.
     tmp = f"{dest}.part-{uuid.uuid4().hex}"
     try:
-        with open(tmp, "wb") as f:
-            f.write(file_bytes)
+        for attempt in (1, 2):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(file_bytes)
+                break
+            except FileNotFoundError:
+                # The folder went between makedirs and open (housekeeping on another worker): make it again, once.
+                if attempt == 2:
+                    raise
         os.replace(tmp, dest)
     finally:
         if os.path.exists(tmp):
@@ -268,6 +340,76 @@ def _write_volume_output(file_bytes: bytes, filename: str, job_id: str, volume: 
         "data_center": volume["data_center"],
         "key": key,
         "size_bytes": len(file_bytes),
+    }
+
+
+def _keep_volume_copy(file_bytes: bytes, filename: str, job_id: str, volume: dict) -> dict | None:
+    """Keep an inline output on the volume too → {"volume_id", "data_center", "key", "size_bytes"}.
+
+    None when the copy could not be written (volume full, unmounted, read-only) or the
+    write did not finish within VOLUME_COPY_TIMEOUT_S (a network volume that hangs must
+    not hold up a result that is already in hand). The write runs on a daemon thread
+    for that reason; one that is still stuck dies with the worker.
+    """
+    if _copy_clock["job_id"] != job_id:
+        _copy_clock.update(job_id=job_id, spent=0.0, gave_up=False)
+    left = min(VOLUME_COPY_TIMEOUT_S, VOLUME_COPY_JOB_BUDGET_S - _copy_clock["spent"])
+    if _copy_clock["gave_up"] or left <= 0:
+        return None  # said once, when this job's copies were given up
+
+    box: dict = {}
+
+    def write() -> None:
+        try:
+            box["item"] = _write_volume_output(file_bytes, filename, job_id, volume)
+        except Exception as exc:  # noqa: BLE001 — the copy is a safety net, never a failure
+            box["error"] = exc
+
+    thread = threading.Thread(target=write, name="cozygpu-volume-copy", daemon=True)
+    started = time.monotonic()
+    try:
+        thread.start()
+    except RuntimeError as exc:  # no new thread to be had (copies still stuck from earlier jobs)
+        print(
+            f"worker-comfyui - WARNING: could not start the copy of {filename} to the network "
+            f"volume ({exc}); returning it without a copy",
+            flush=True,
+        )
+        return None
+    thread.join(left)
+    _copy_clock["spent"] += time.monotonic() - started
+    if thread.is_alive():
+        _copy_clock["gave_up"] = True
+        print(
+            f"worker-comfyui - WARNING: copying {filename} to the network volume took over "
+            f"{left:.0f} s; returning it and this job's other outputs without a copy",
+            flush=True,
+        )
+        return None
+    if _copy_clock["spent"] >= VOLUME_COPY_JOB_BUDGET_S:
+        print(
+            f"worker-comfyui - WARNING: this job's copies to the network volume took "
+            f"{_copy_clock['spent']:.0f} s in all; its other outputs go back without one",
+            flush=True,
+        )
+    if "item" not in box:
+        print(
+            f"worker-comfyui - WARNING: could not keep a copy of {filename} on the network "
+            f"volume ({box.get('error')}); returning it without a copy",
+            flush=True,
+        )
+        return None
+    item = box["item"]
+    print(
+        f"worker-comfyui - Kept a copy of {filename} ({len(file_bytes)} bytes) on volume "
+        f"{volume['volume_id']} as {item['key']}",
+        flush=True,
+    )
+    return {
+        "volume_id": item["volume_id"],
+        "data_center": item["data_center"],
+        "key": item["key"],
+        "size_bytes": item["size_bytes"],
     }
 
 
@@ -289,6 +431,7 @@ def _to_response_item(
             errors.append(f"Error uploading {filename} to R2: {exc}")
             return None
 
+    volume_copy = None
     if volume is not None and len(file_bytes) > VOLUME_RETURN_THRESHOLD_BYTES:
         try:
             item = _write_volume_output(file_bytes, filename, job_id, volume)
@@ -304,6 +447,9 @@ def _to_response_item(
                 f"({exc}); returning base64 instead",
                 flush=True,
             )
+    elif volume is not None:
+        # Inline output: the result still travels in the response, and the volume keeps a copy.
+        volume_copy = _keep_volume_copy(file_bytes, filename, job_id, volume)
 
     try:
         file_size_mb = len(file_bytes) / (1024 * 1024)
@@ -313,11 +459,14 @@ def _to_response_item(
                 f"Large responses may be truncated by RunPod. Configure R2 upload for reliability.",
                 flush=True,
             )
-        return {
+        item = {
             "filename": filename,
             "type": "base64",
             "data": base64.b64encode(file_bytes).decode("utf-8"),
         }
+        if volume_copy is not None:
+            item["volume_copy"] = volume_copy
+        return item
     except Exception as exc:
         errors.append(f"Error encoding {filename} to base64: {exc}")
         return None
