@@ -354,6 +354,8 @@ in_use() {
     for p in $(pgrep -f '^sshd(-session)?: root@' 2>/dev/null); do      # a command over ssh
         pgrep -P "$p" >/dev/null 2>&1 && return 0
     done
+    pgrep -x docker >/dev/null 2>&1 && return 0                          # a docker build/push/pull left in the background
+    pgrep -x crane >/dev/null 2>&1 && return 0
     return 1
 }
 idle_since=""
@@ -1053,7 +1055,9 @@ else
         build|start) ;;                                   # cmd_build finds or creates the server
         destroy)     cmd_destroy; exit 0 ;;
         setup)       die "not needed on demand: build servers are created with the key $OD_KEY and no password" 2 ;;
-        ssh)         if od_find; then od_ready quiet; else od_create; fi ;;   # a shell is a reason to have a server
+        # A shell is a reason to have a server. Getting it ready must not read our stdin:
+        # callers pipe data into the command (tar ... | remote-build.sh ssh 'tar -x ...').
+        ssh)         if od_find </dev/null; then od_ready quiet </dev/null; else od_create </dev/null; fi ;;
         *)
             if ! od_find; then
                 if [ "$COMMAND" = logs ] || [ "$COMMAND" = attach ]; then
