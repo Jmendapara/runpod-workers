@@ -18,6 +18,7 @@ import base64
 import json
 import os
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -45,6 +46,13 @@ VOLUME_OUTPUTS_PREFIX = "cozygpu/outputs"
 # job that ran and was billed. The app deletes the copy once it has saved the result.
 # The copy must never cost the job: a failed or slow write is logged and skipped.
 VOLUME_COPY_TIMEOUT_S = 20.0
+# The app deletes a job's files once it has them, through RunPod's S3 API, which can leave
+# the job's (now empty) folder behind. With a folder per job that would grow without end,
+# so each job removes a few folders that have been empty for a while. Only ever rmdir:
+# a folder with anything in it is left alone.
+OUTPUT_DIR_PRUNE_AGE_S = 60 * 60
+OUTPUT_DIR_PRUNE_MAX = 50
+OUTPUT_DIR_PRUNE_BUDGET_S = 2.0
 
 
 # Type aliases
@@ -226,6 +234,10 @@ class CollectorSet:
                     flush=True,
                 )
 
+        if volume is not None:
+            # Off the job's clock: the response does not wait for it, and it dies with the worker.
+            threading.Thread(target=prune_empty_output_dirs, name="cozygpu-output-prune", daemon=True).start()
+
         if errors:
             result["errors"] = errors
         return result
@@ -254,17 +266,57 @@ def load_volume_marker() -> dict | None:
     return {"volume_id": volume_id.strip(), "data_center": data_center.strip()}
 
 
+def prune_empty_output_dirs(now: float | None = None) -> int:
+    """Remove job folders under <mount>/cozygpu/outputs/ that have been empty for a while.
+
+    Returns how many went. Bounded (OUTPUT_DIR_PRUNE_MAX folders, OUTPUT_DIR_PRUNE_BUDGET_S)
+    and silent on every error: housekeeping never touches a job. os.rmdir only removes an
+    empty folder, so a job's files cannot be lost here; the age keeps it away from a folder
+    another worker made a moment ago and is about to write into.
+    """
+    root = os.path.join(RUNPOD_VOLUME_DIR, VOLUME_OUTPUTS_PREFIX)
+    now = time.time() if now is None else now
+    deadline = time.monotonic() + OUTPUT_DIR_PRUNE_BUDGET_S
+    removed = 0
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if removed >= OUTPUT_DIR_PRUNE_MAX or time.monotonic() > deadline:
+                    break
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if now - entry.stat(follow_symlinks=False).st_mtime < OUTPUT_DIR_PRUNE_AGE_S:
+                        continue
+                    os.rmdir(entry.path)
+                    removed += 1
+                except OSError:
+                    continue  # not empty, already gone, or not ours to remove
+    except OSError:
+        return removed
+    if removed:
+        print(f"worker-comfyui - Removed {removed} empty output folder(s) from the network volume", flush=True)
+    return removed
+
+
 def _write_volume_output(file_bytes: bytes, filename: str, job_id: str, volume: dict) -> dict:
     """Write one output under <mount>/cozygpu/outputs/<job_id>/ and build its response item."""
     leaf = os.path.basename(filename)
     key = f"{VOLUME_OUTPUTS_PREFIX}/{job_id}/{leaf}"
     dest = os.path.join(RUNPOD_VOLUME_DIR, VOLUME_OUTPUTS_PREFIX, job_id, leaf)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
     # Temp + rename so the app can never read a half-written file at the final key.
     tmp = f"{dest}.part-{uuid.uuid4().hex}"
     try:
-        with open(tmp, "wb") as f:
-            f.write(file_bytes)
+        for attempt in (1, 2):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(file_bytes)
+                break
+            except FileNotFoundError:
+                # The folder went between makedirs and open (housekeeping on another worker): make it again, once.
+                if attempt == 2:
+                    raise
         os.replace(tmp, dest)
     finally:
         if os.path.exists(tmp):

@@ -328,7 +328,10 @@ the worker only ever touches the mount:
   job's result 30 minutes after it ends, so an app that was closed or asleep for longer
   finds the output on the volume instead of losing a job that ran. The copy never costs
   the job: a failed write, or one that takes over 20 s (`VOLUME_COPY_TIMEOUT_S`), is
-  logged and the item comes back without `volume_copy`. Bucket (`s3_url`) mode is
+  logged and the item comes back without `volume_copy`. After each job the worker also
+  removes up to 50 job folders under `cozygpu/outputs/` that have been empty for an hour
+  (`rmdir` only, in the background), because the app deletes the files through the S3
+  API and the folders would otherwise pile up. Bucket (`s3_url`) mode is
   unchanged. If the volume write of a large file fails, it falls back to base64 with a
   warning in the worker log.
 - **Housekeeping** — before each job the worker deletes files in `/comfyui/input`

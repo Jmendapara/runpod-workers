@@ -203,6 +203,81 @@ def test_copy_that_hangs_does_not_hold_up_the_output():
         collectors.VOLUME_COPY_TIMEOUT_S = orig_timeout
 
 
+def _old_dir(vol, name, age_s, files=()):
+    path = vol.path("cozygpu", "outputs", name)
+    os.makedirs(path)
+    for f in files:
+        with open(os.path.join(path, f), "wb") as fh:
+            fh.write(b"x")
+    stamp = __import__("time").time() - age_s
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def test_prune_removes_only_folders_that_have_been_empty_for_a_while():
+    with _Volume(marker=MARKER) as vol:
+        old_empty = _old_dir(vol, "job-old-empty", 2 * 3600)
+        old_full = _old_dir(vol, "job-old-full", 2 * 3600, files=["a.png"])
+        new_empty = _old_dir(vol, "job-new-empty", 60)
+        with open(vol.path("cozygpu", "outputs", "stray.txt"), "wb") as f:  # a file beside the folders is not ours
+            f.write(b"x")
+        assert collectors.prune_empty_output_dirs() == 1
+        assert not os.path.exists(old_empty)
+        assert os.path.isfile(os.path.join(old_full, "a.png"))
+        assert os.path.isdir(new_empty)
+        assert os.path.isfile(vol.path("cozygpu", "outputs", "stray.txt"))
+
+
+def test_prune_is_capped_and_never_raises():
+    with _Volume(marker=MARKER) as vol:
+        assert collectors.prune_empty_output_dirs() == 0  # no outputs folder yet: nothing to do, no error
+        orig = collectors.OUTPUT_DIR_PRUNE_MAX
+        collectors.OUTPUT_DIR_PRUNE_MAX = 3
+        try:
+            for i in range(8):
+                _old_dir(vol, f"job-{i}", 2 * 3600)
+            assert collectors.prune_empty_output_dirs() == 3
+            assert len(os.listdir(vol.path("cozygpu", "outputs"))) == 5
+        finally:
+            collectors.OUTPUT_DIR_PRUNE_MAX = orig
+
+
+def test_harvest_prunes_old_empty_folders_in_the_background():
+    import time
+    with _Volume(marker=MARKER) as vol:
+        gone = _old_dir(vol, "job-finished-long-ago", 2 * 3600)
+        out = _harvest({"small.png": SMALL}, job_id="job-now")
+        assert out["images"][0]["volume_copy"]["key"] == "cozygpu/outputs/job-now/small.png"
+        for _ in range(100):
+            if not os.path.exists(gone):
+                break
+            time.sleep(0.02)
+        assert not os.path.exists(gone)
+        assert os.path.isfile(vol.path("cozygpu", "outputs", "job-now", "small.png"))  # this job's folder stays
+
+
+def test_write_makes_the_folder_again_when_it_vanished():
+    with _Volume(marker=MARKER) as vol:
+        real_open, calls = open, []
+
+        def flaky_open(path, mode="r", *a, **k):
+            if ".part-" in str(path) and "w" in mode and not calls:
+                calls.append(1)
+                os.rmdir(os.path.dirname(path))  # as if another worker's housekeeping got there first
+                raise FileNotFoundError(path)
+            return real_open(path, mode, *a, **k)
+
+        collectors.open = flaky_open  # module-level name wins over the builtin inside collectors
+        try:
+            out = _harvest({"big.png": LARGE}, job_id="job-5")
+        finally:
+            del collectors.open
+        [item] = out["images"]
+        assert item["type"] == "volume" and calls == [1]
+        with real_open(vol.path("cozygpu", "outputs", "job-5", "big.png"), "rb") as f:
+            assert f.read() == LARGE
+
+
 def test_every_inline_output_of_a_job_gets_its_own_copy():
     with _Volume(marker=MARKER) as vol:
         out = _harvest({"a_00001_.png": b"first", "a_00002_.png": b"second"}, job_id="job-9")
