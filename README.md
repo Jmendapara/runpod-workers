@@ -28,9 +28,13 @@ as needed. See `schema/model.schema.json` for the full contract.
 
 ## Building images
 
-Builds happen on a Hetzner box via `curl | bash`. The script self-clones the
-repo — no local checkout needed on the build host. **No CI does Docker
-builds.** Only schema validation runs in GitHub Actions on PRs.
+Builds run on a Hetzner Cloud server that `./tools/remote-build.sh <target>`
+creates for the build and that deletes itself afterwards (see
+[Build server](#build-server-on-demand)). **No CI does Docker builds.** Only
+schema validation runs in GitHub Actions on PRs.
+
+`build.sh` is the script that server runs. It also works by hand on any Docker
+host via `curl | bash`; it clones the repo itself, so the host needs no checkout:
 
 ```bash
 export DOCKERHUB_USERNAME=jmendapara
@@ -62,6 +66,33 @@ This is what prevents `blob upload invalid - upload state expired` /
 `lease does not exist` on big images — and it applies to every model, current
 and future, with nothing to maintain per model. Shard count = number of
 downloads (capped at 50 layers; beyond that they round-robin).
+
+## Build server (on demand)
+
+There is no always-on build box. `./tools/remote-build.sh <target>` creates a
+Hetzner Cloud server, builds and pushes on it, and the server deletes itself.
+
+- **Setup, once:** `cp .env.example .env && chmod 600 .env`, then fill in
+  `HCLOUD_TOKEN` (Hetzner Console → project → Security → API tokens, read and
+  write) and the Docker Hub, Hugging Face and Civitai tokens. A git worktree
+  without its own `.env` uses the main checkout's.
+- **Cost:** Hetzner bills every started hour in full and keeps billing a
+  powered-off server, so the server is deleted, not stopped. It deletes itself
+  once nothing uses it at minute 50 of an hour counted from its creation; a
+  build started before then reuses it. Default type: `cpx52` (12 vCPU, 24 GB,
+  480 GB disk).
+- **Login:** every server gets a key made for this (`~/.ssh/rpw_build_ed25519`),
+  no root password and no password logins. Its SSH host key is generated on
+  your machine, so the first connection is already verified.
+- **Commands:** `status`, `logs` and `stop` work as before. `ssh` opens a shell
+  and creates a server if there is none. `hold 3` keeps the server three more
+  hours for manual work. `destroy` deletes it now.
+- **Logs:** the log of a build you watch is also saved under
+  `~/.runpod-workers-remote/logs/`, because the server's copy goes with it.
+- **Limits:** a server older than `HCLOUD_MAX_HOURS` (default 24) is deleted
+  even mid-build. A server that cannot reach the API to delete itself powers
+  off, and the next `remote-build.sh` run deletes it.
+- **Fixed machine:** `--host <ip>` builds on a machine you name instead.
 
 ## Updating ComfyUI
 
@@ -128,6 +159,8 @@ models/<name>/
   patches/                  Optional per-model build-time patches
 schema/model.schema.json    JSON Schema for model.yaml (single source of truth)
 tools/validate_yaml.py      Lint runner (also the CI check)
+tools/remote-build.sh       Build on an on-demand Hetzner server from your laptop
+tools/hcloud_ondemand.py    Hetzner Cloud API calls for remote-build.sh
 tests/                      Smoke tests + trainer unit tests
 trainers/<name>/            Non-ComfyUI workers with their own Dockerfile (lora-trainer)
 build.sh                    The one entrypoint, curl|bash-friendly
