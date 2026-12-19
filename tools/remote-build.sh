@@ -899,6 +899,7 @@ print_summary() {
     note "target:     $MODEL"
     note "branch:     $BRANCH"
     note "namespace:  ${IMAGE_NAMESPACE:-jmendapara}"
+    [ -z "${ENV_FILE_FALLBACK:-}" ] || note "settings:   $ENV_FILE (this worktree has no .env; pass --env-file for another account)"
     [ "$MODEL" = base ] || note "base tag:   ${BASE_TAG:-auto-discover newest on Docker Hub}"
     [ "$MODEL" != base ] && [ "$MODEL" != all ] || note "comfyui:    ${COMFYUI_VERSION:-latest}"
     note "push:       $push"
@@ -1016,7 +1017,7 @@ if [ "$COMMAND" = models ]; then list_targets; exit 0; fi
 # live in one file however many worktrees exist.
 if [ ! -f "$ENV_FILE" ] && [ -z "$ENV_FILE_GIVEN" ]; then
     MAIN_CHECKOUT="$(git -C "$REPO" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
-    if [ -n "$MAIN_CHECKOUT" ] && [ -f "$MAIN_CHECKOUT/.env" ]; then ENV_FILE="$MAIN_CHECKOUT/.env"; fi
+    if [ -n "$MAIN_CHECKOUT" ] && [ -f "$MAIN_CHECKOUT/.env" ]; then ENV_FILE="$MAIN_CHECKOUT/.env"; ENV_FILE_FALLBACK=1; fi
 fi
 load_env_file "$ENV_FILE"
 [ -z "$CLI_HOST" ]      || HETZNER_HOST="$CLI_HOST"
