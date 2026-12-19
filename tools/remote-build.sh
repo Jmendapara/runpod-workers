@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # =============================================================================
-# tools/remote-build.sh — build & push runpod-workers images on the Hetzner
-# build box straight from your laptop. No Hetzner console, no manual SSH.
+# tools/remote-build.sh — build & push runpod-workers images on a Hetzner
+# build server straight from your laptop. No Hetzner console, no manual SSH.
+#
+# There is no always-on box. With HCLOUD_TOKEN in .env, `build` creates a
+# server through the Hetzner Cloud API, builds on it, and the server deletes
+# itself once nothing uses it at the end of an hour that is already paid for.
 #
 #   ./tools/remote-build.sh                   pick a target from a menu
 #   ./tools/remote-build.sh wan-animate       build + push one model
 #   ./tools/remote-build.sh base | all        rebuild base / everything
 #   ./tools/remote-build.sh logs              reattach to the live log
 #   ./tools/remote-build.sh status | stop     inspect / cancel the running build
+#   ./tools/remote-build.sh destroy           delete the build server right now
 #
 # Host + credentials come from <repo>/.env (copy .env.example). The LOCAL
 # checkout's build.sh is shipped to the box and run there in a detached
@@ -48,8 +53,13 @@ usage() {
     cat <<EOF
 Usage: $PROG [options] [command] [args]
 
-Build runpod-workers images on the Hetzner box from your laptop. Reads the
-host and all secrets from <repo>/.env (see .env.example).
+Build runpod-workers images on a Hetzner build server from your laptop. Reads
+all secrets from <repo>/.env (see .env.example).
+
+With HCLOUD_TOKEN set, the server is on demand: 'build' creates it, and it
+deletes itself when nothing uses it at the end of an hour that is already paid
+for (Hetzner bills every started hour in full). Builds that follow within that
+hour reuse it. Without HCLOUD_TOKEN, or with --host, a fixed box is used.
 
 Commands:
   build [TARGET]     preflight, start the build detached, stream the log (default)
@@ -60,15 +70,17 @@ Commands:
   preflight          check connection, remote tools, disk, and whether a build runs
   models             list build targets
   ssh [CMD...]       shell (or one command) on the box, credentials handled for you
-  setup [PUBKEY]     install your SSH public key on the box (to stop using the password)
+  setup [PUBKEY]     install your SSH public key on the box (fixed box only)
+  hold [HOURS]       on demand: keep the server for manual work (default 2; 0 releases)
+  destroy            on demand: delete the build server now (--force while a build runs)
 
 TARGET is base, all, or a model directory name (see 'models'). A bare TARGET as
 the first argument means 'build TARGET'. With no TARGET you get a menu.
 
 Options:
   --env-file PATH        credentials file (default: <repo>/.env)
-  --host H               override HETZNER_HOST      --port P    override HETZNER_PORT
-  --user U               override HETZNER_USER
+  --host H               use this fixed box instead of an on-demand server
+  --port P               override HETZNER_PORT      --user U    override HETZNER_USER
   --branch B             branch the box clones and builds (default: your current branch)
   --no-push              build only, do not push (NO_PUSH=1)
   --base-tag T           pin the base image tag (BASE_TAG)
@@ -77,12 +89,14 @@ Options:
   --dry-run              run the whole pipeline, but the box only echoes and sleeps
   --dry-run-seconds N    how long the dry run pretends to build (default 10)
   --no-watch             with build: same as start
-  --force                with stop: SIGKILL if TERM does not work within 30 s
+  --force                with stop: SIGKILL if TERM does not work within 30 s;
+                         with destroy: delete even while a build is running
   --reset-hostkey        forget the box's SSH host key first (after a reinstall/rescue)
   -y, --yes              skip the confirmation prompt
   -h, --help             this help
 
-.env keys: HETZNER_HOST HETZNER_PORT HETZNER_USER HETZNER_PASSWORD HETZNER_SSH_KEY
+.env keys: HCLOUD_TOKEN HCLOUD_SERVER_TYPE HCLOUD_LOCATION HCLOUD_IMAGE HCLOUD_MAX_HOURS
+           HETZNER_HOST HETZNER_PORT HETZNER_USER HETZNER_PASSWORD HETZNER_SSH_KEY
            DOCKERHUB_USERNAME DOCKERHUB_TOKEN HUGGINGFACE_ACCESS_TOKEN CIVITAI_TOKEN
            BRANCH IMAGE_NAMESPACE BASE_TAG COMFYUI_VERSION NO_PUSH REPO_URL
 EOF
@@ -91,7 +105,8 @@ EOF
 # =============================================================================
 # Config
 # =============================================================================
-KNOWN_KEYS="HETZNER_HOST HETZNER_PORT HETZNER_USER HETZNER_PASSWORD HETZNER_SSH_KEY \
+KNOWN_KEYS="HCLOUD_TOKEN HCLOUD_SERVER_TYPE HCLOUD_LOCATION HCLOUD_IMAGE HCLOUD_MAX_HOURS \
+HETZNER_HOST HETZNER_PORT HETZNER_USER HETZNER_PASSWORD HETZNER_SSH_KEY \
 DOCKERHUB_USERNAME DOCKERHUB_TOKEN HUGGINGFACE_ACCESS_TOKEN CIVITAI_TOKEN \
 BRANCH IMAGE_NAMESPACE BASE_TAG COMFYUI_VERSION NO_PUSH REPO_URL"
 # Forwarded to the box (as a 0600 tmpfs env file the runner sources + deletes).
@@ -171,7 +186,6 @@ setup_ssh() {
     mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh" 2>/dev/null || true
     SSH_OPTS=(
         -p "$HETZNER_PORT"
-        -o StrictHostKeyChecking=accept-new
         -o ConnectTimeout=15
         -o ServerAliveInterval=15
         -o ServerAliveCountMax=4
@@ -180,6 +194,12 @@ setup_ssh() {
         -o ControlPath="$HOME/.ssh/rpw-%C"
         -o ControlPersist=600
     )
+    if [ -n "$ONDEMAND" ]; then
+        # The server's host key was generated here and pinned when it was created.
+        SSH_OPTS+=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$OD_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null)
+    else
+        SSH_OPTS+=(-o StrictHostKeyChecking=accept-new)
+    fi
     if [ -n "$HETZNER_SSH_KEY" ]; then
         local key="${HETZNER_SSH_KEY/#\~/$HOME}"
         [ -r "$key" ] || die "HETZNER_SSH_KEY=$HETZNER_SSH_KEY is not readable" 2
@@ -246,6 +266,166 @@ reset_hostkey() {
     ssh -o ControlPath="$HOME/.ssh/rpw-%C" -p "$HETZNER_PORT" -O exit \
         "$HETZNER_USER@$HETZNER_HOST" >/dev/null 2>&1 || true
     info "Forgot the SSH host key for $HETZNER_HOST (it will be re-accepted on the next connection)."
+}
+
+# =============================================================================
+# On-demand build server (Hetzner Cloud)
+# =============================================================================
+# Hetzner bills every started hour in full and keeps billing a powered-off
+# server, so the only way to stop paying is to delete it. The server therefore
+# deletes itself (a small watchdog calls the API with a token kept in a
+# root-only tmpfs file) once nothing uses it at minute 50 of an hour counted
+# from its creation. "Uses it" = a build holds the lock, a command or shell is
+# running over ssh, or `hold` was set. tools/hcloud_ondemand.py does the API
+# calls; these functions drive it and point the ssh plumbing at the server.
+ONDEMAND=""
+OD_ID=""; OD_NAME=""; OD_CREATED=""; OD_AGE_MIN=""; OD_TYPE=""; OD_LOCATION=""
+OD_ALLOW_UNKNOWN=""; OD_UNKNOWN_HOST=""
+OD_KEY="$HOME/.ssh/rpw_build_ed25519"
+OD_KNOWN_HOSTS="$HOME/.ssh/rpw_build_known_hosts"
+LOCAL_LOGS="$HOME/.runpod-workers-remote/logs"
+
+od_helper() {   # the token reaches the helper through its environment, never argv
+    command -v python3 >/dev/null 2>&1 || die "python3 is required for the on-demand build server" 2
+    HCLOUD_TOKEN="$HCLOUD_TOKEN" HCLOUD_SERVER_TYPE="$HCLOUD_SERVER_TYPE" HCLOUD_LOCATION="$HCLOUD_LOCATION" \
+    HCLOUD_IMAGE="$HCLOUD_IMAGE" RPW_SSH_KEY="$OD_KEY" RPW_KNOWN_HOSTS="$OD_KNOWN_HOSTS" \
+        python3 "$REPO/tools/hcloud_ondemand.py" "$@"
+}
+
+od_adopt() {   # $1 = helper output; aim ssh at that server
+    OD_ID="$(field "$1" id)"; OD_NAME="$(field "$1" name)"; OD_CREATED="$(field "$1" created)"
+    OD_AGE_MIN="$(field "$1" age_min)"; OD_TYPE="$(field "$1" type)"; OD_LOCATION="$(field "$1" location)"
+    HETZNER_HOST="$(field "$1" ip)"; HETZNER_USER=root; HETZNER_PORT=22
+    HETZNER_SSH_KEY="$OD_KEY"; HETZNER_PASSWORD=""
+    [ -n "$OD_ID" ] && [ -n "$HETZNER_HOST" ] || return 1
+    if ! { [ -r "$OD_KNOWN_HOSTS" ] && grep -q "^$HETZNER_HOST " "$OD_KNOWN_HOSTS"; }; then
+        [ -n "$OD_ALLOW_UNKNOWN" ] || die "build server $OD_NAME exists, but this machine has no record of its SSH host key ($OD_KNOWN_HOSTS), so it was created elsewhere. Delete it with: $PROG destroy --force"
+        OD_UNKNOWN_HOST=1
+    fi
+    setup_ssh
+}
+
+od_find() {   # adopt the existing build server; returns 1 when there is none
+    local out
+    out="$(od_helper find)" || die "could not query the Hetzner Cloud API (is HCLOUD_TOKEN in $ENV_FILE valid?)"
+    [ -n "$(field "$out" id)" ] || return 1
+    od_adopt "$out"
+}
+
+# The script streamed to the new server: stores the API token where only root
+# can read it, installs the self-delete watchdog and waits for cloud-init
+# (which installs Docker) to finish. Safe to run again.
+generate_provision_script() {
+    printf 'OD_ID=%q\nOD_CREATED=%q\nOD_MAX_HOURS=%q\nOD_TOKEN=%q\n' \
+        "$OD_ID" "$OD_CREATED" "$HCLOUD_MAX_HOURS" "$HCLOUD_TOKEN"
+    cat <<'PROVISION'
+set -u; umask 077
+RUN=/run/rpw
+if [ -e "$RUN/armed" ] && systemctl is-active --quiet rpw-watchdog; then echo "__RPW_ARMED__ already"; exit 0; fi
+mkdir -p "$RUN" "$HOME/.runpod-workers-remote/logs"
+printf 'header = "Authorization: Bearer %s"\n' "$OD_TOKEN" > "$RUN/curlrc"
+printf '%s\n' "$OD_ID" > "$RUN/server_id"
+printf '%s\n' "$OD_CREATED" > "$RUN/created"
+printf '%s\n' "$OD_MAX_HOURS" > "$RUN/max_hours"
+cat > /usr/local/sbin/rpw-watchdog <<'WATCHDOG'
+#!/usr/bin/env bash
+# Installed by tools/remote-build.sh. Deletes this build server through the
+# Hetzner Cloud API once nothing uses it at the end of an hour that is already
+# paid for, or when it is older than the hard limit.
+RUN=/run/rpw; RPW=/root/.runpod-workers-remote
+ID="$(cat "$RUN/server_id")"; CREATED="$(cat "$RUN/created")"; MAXH="$(cat "$RUN/max_hours")"
+delete_self() {
+    echo "rpw-watchdog: deleting server $ID: $1"
+    local i=0 code
+    while [ "$i" -lt 10 ]; do
+        code="$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X DELETE -K "$RUN/curlrc" \
+            "https://api.hetzner.cloud/v1/servers/$ID" 2>/dev/null)"
+        case "$code" in 2*) sleep 300 ;; esac     # accepted: we disappear during this sleep
+        i=$((i + 1)); sleep 30
+    done
+    # The API would not delete us. Stop running; remote-build.sh deletes a
+    # powered-off build server the next time it is used.
+    poweroff
+}
+in_use() {
+    flock -n "$RPW/lock" true 2>/dev/null || return 0                    # a build is running
+    [ "$(cat "$RUN/hold" 2>/dev/null || echo 0)" -gt "$now" ] 2>/dev/null && return 0   # `hold`
+    local p
+    for p in $(pgrep -f '^sshd(-session)?: root@' 2>/dev/null); do      # a command over ssh
+        pgrep -P "$p" >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+idle_since=""
+while sleep 20; do
+    now="$(date +%s)"; age=$(( now - CREATED ))
+    [ "$age" -lt $(( MAXH * 3600 )) ] || delete_self "older than ${MAXH} h"
+    if in_use; then idle_since=""; continue; fi
+    [ -n "$idle_since" ] || idle_since="$now"
+    if [ $(( (age / 60) % 60 )) -ge 50 ] && [ $(( now - idle_since )) -ge 90 ]; then
+        delete_self "idle at the end of a paid hour"
+    fi
+done
+WATCHDOG
+chmod 700 /usr/local/sbin/rpw-watchdog
+systemctl stop rpw-watchdog >/dev/null 2>&1; systemctl reset-failed rpw-watchdog >/dev/null 2>&1
+systemd-run --quiet --unit=rpw-watchdog --description="runpod-workers build server self-delete" \
+    -p Restart=always -p RestartSec=10 /usr/local/sbin/rpw-watchdog || { echo __RPW_ARM_FAILED__; exit 1; }
+touch "$RUN/armed"
+cloud-init status --wait >/dev/null 2>&1 || true
+# Build steps have no business reading this server's cloud-init data.
+iptables -C DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null \
+    || iptables -I DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null || true
+echo "__RPW_ARMED__ new"
+PROVISION
+}
+
+od_ready() {   # wait for ssh, then make sure the self-delete watchdog is armed ($1=quiet on reuse)
+    local i=0
+    [ -n "${1:-}" ] || info "Waiting for $OD_NAME ($HETZNER_HOST) to accept SSH..."
+    until rssh true >/dev/null 2>&1; do
+        i=$((i + 1))
+        [ "$i" -lt 48 ] || die "$OD_NAME did not accept SSH with the expected host key within 6 minutes. Delete it with: $PROG destroy --force"
+        sleep 5
+    done
+    [ -n "${1:-}" ] || info "Arming the self-delete watchdog and waiting for the server's first-boot setup..."
+    remote_capture < <(generate_provision_script) || die "could not set up $OD_NAME. Delete it with: $PROG destroy --force"
+    case "$REMOTE_OUT" in *__RPW_ARMED__*) ;; *) die "could not arm the self-delete watchdog on $OD_NAME. Delete it with: $PROG destroy --force" ;; esac
+}
+
+od_create() {
+    local out
+    info "Creating the build server ($HCLOUD_SERVER_TYPE; first choice of location: ${HCLOUD_LOCATION%%,*})..."
+    out="$(od_helper ensure)" || die "could not create the build server"
+    od_adopt "$out" || die "the Hetzner Cloud API returned no usable server"
+    note "server:  $OD_NAME, $OD_TYPE in $OD_LOCATION, $HETZNER_HOST"
+    od_ready
+}
+
+od_describe() {   # one line about the adopted server
+    printf '%s (%s in %s), up %s min; deletes itself when unused at minute 50 of each hour' \
+        "$OD_NAME" "$OD_TYPE" "$OD_LOCATION" "$OD_AGE_MIN"
+}
+
+cmd_destroy() {
+    OD_ALLOW_UNKNOWN=1
+    if ! od_find; then note "no build server exists."; return 0; fi
+    if [ -z "$FORCE" ]; then
+        [ -z "$OD_UNKNOWN_HOST" ] || die "cannot check whether $OD_NAME is building (it was created from another machine). Pass --force to delete it anyway" 3
+        [ "$(remote_state)" != running ] || die "a build is running on $OD_NAME. Cancel it first ($PROG stop) or pass --force" 3
+    fi
+    od_helper delete "$OD_ID" >/dev/null || die "could not delete $OD_NAME"
+    note "deleted $OD_NAME."
+}
+
+cmd_hold() {
+    local hours="${ARGS[0]:-2}"
+    case "$hours" in ''|*[!0-9]*) die "hold takes a whole number of hours (0 releases the hold)" 2 ;; esac
+    remote_capture <<EOF || die "could not set the hold on $OD_NAME"
+if [ "$hours" = 0 ]; then rm -f /run/rpw/hold; else echo \$(( \$(date +%s) + $hours * 3600 )) > /run/rpw/hold; fi
+EOF
+    if [ "$hours" = 0 ]; then note "hold released; $OD_NAME deletes itself when unused at minute 50 of the hour."
+    else note "$OD_NAME is kept for $hours h (never past the $HCLOUD_MAX_HOURS h limit). Release with: $PROG hold 0"; fi
 }
 
 # =============================================================================
@@ -468,7 +648,7 @@ fmt_duration() {
 }
 
 STREAM_PID=""; WATCH_TMP=""
-WATCH_RC=""; WATCH_TAGS=""; WATCH_START_EPOCH=""
+WATCH_RC=""; WATCH_TAGS=""; WATCH_START_EPOCH=""; WATCH_LOCAL=""
 
 watch_cleanup() {
     [ -z "$STREAM_PID" ] || kill "$STREAM_PID" 2>/dev/null || true
@@ -521,13 +701,19 @@ EOF
 watch_line() {
     local line="$1" t
     case "$line" in
-        __RPW_EXIT__=*) WATCH_RC="${line#__RPW_EXIT__=}" ;;
+        __RPW_EXIT__=*) WATCH_RC="${line#__RPW_EXIT__=}"
+            [ -z "$WATCH_LOCAL" ] || printf '%s\n' "$line" >> "$WATCH_LOCAL" ;;
         __RPW_NOLOG__)  trap - INT; watch_cleanup; die "no build has ever been run from this tool on $HETZNER_HOST" ;;
         __RPW_START__*)
             WATCH_START_EPOCH="${line##*epoch=}"; WATCH_START_EPOCH="${WATCH_START_EPOCH%% *}"
+            if [ -n "$ONDEMAND" ]; then
+                WATCH_LOCAL="${line#*run=}"; WATCH_LOCAL="$LOCAL_LOGS/${WATCH_LOCAL%% *}.log"
+                mkdir -p "$LOCAL_LOGS"; : > "$WATCH_LOCAL"; ln -sfn "$WATCH_LOCAL" "$LOCAL_LOGS/last.log"
+            fi
             printf '%s[remote]%s %s\n' "$C_B" "$C_0" "${line#__RPW_START__ }" ;;
         *)
             printf '%s\n' "$line"
+            [ -z "$WATCH_LOCAL" ] || printf '%s\n' "$line" >> "$WATCH_LOCAL"
             if [[ "$line" =~ $TAG_RE ]]; then
                 t="${line//[[:space:]]/}"
                 case " $WATCH_TAGS " in *" $t "*) ;; *) WATCH_TAGS="$WATCH_TAGS $t" ;; esac
@@ -610,7 +796,9 @@ run_watch() {
         printf ' %s✗ Build FAILED%s (exit %s)%s\n' "$C_R" "$C_0" "$WATCH_RC" "$elapsed"
     fi
     for t in $WATCH_TAGS; do echo "     image: $t"; done
+    [ -z "$WATCH_LOCAL" ] || echo "     log:   $WATCH_LOCAL"
     echo "============================================="
+    [ -z "$ONDEMAND" ] || note "$OD_NAME deletes itself when unused at minute 50 of its hour; a build started before then reuses it."
     return "$WATCH_RC"
 }
 
@@ -634,6 +822,7 @@ EOF
     started="$(field "$out" meta_started)"
     [ -z "$started" ] || elapsed="$(fmt_duration $(( $(date +%s) - started )))"
     printf '%sBuild box%s %s@%s\n' "$C_B" "$C_0" "$HETZNER_USER" "$HETZNER_HOST"
+    [ -z "$ONDEMAND" ] || printf '  server:   %s\n' "$(od_describe)"
     if [ "$state" = running ]; then
         printf '  state:    %sRUNNING%s for %s (pgid %s)\n' "$C_G" "$C_0" "$elapsed" "$(field "$out" meta_pgid)"
     elif [ -n "$(field "$out" meta_run_id)" ]; then
@@ -700,7 +889,13 @@ print_summary() {
     [ -z "$NO_PUSH" ] || push="no (NO_PUSH=1, build only)"
     [ -z "$DRY_RUN" ] || mode="${C_Y}DRY RUN${C_0} (${DRY_RUN_SECONDS}s of fake work, nothing is built)"
     printf '\n%sRemote build%s\n' "$C_B" "$C_0" >&2
-    note "host:       $HETZNER_USER@$HETZNER_HOST:$HETZNER_PORT  [$AUTH_MODE]"
+    if [ -z "$ONDEMAND" ]; then
+        note "host:       $HETZNER_USER@$HETZNER_HOST:$HETZNER_PORT  [$AUTH_MODE]"
+    elif [ -n "$OD_ID" ]; then
+        note "server:     reusing $(od_describe)"
+    else
+        note "server:     a new $HCLOUD_SERVER_TYPE is created for this build and deletes itself afterwards"
+    fi
     note "target:     $MODEL"
     note "branch:     $BRANCH"
     note "namespace:  ${IMAGE_NAMESPACE:-jmendapara}"
@@ -730,7 +925,10 @@ cmd_build() {
     fi
     resolve_branch
     check_branch
-    run_preflight
+    # On demand, a server that is still up is reused; a new one is only created
+    # after the confirmation below.
+    if [ -z "$ONDEMAND" ]; then run_preflight
+    elif od_find; then od_ready quiet; run_preflight; fi
     print_summary
     if [ "$PRE_STATE" = busy ]; then
         warn "a build is already running on $HETZNER_HOST — only one at a time."
@@ -745,6 +943,7 @@ cmd_build() {
         esac
     fi
     confirm
+    if [ -n "$ONDEMAND" ] && [ -z "$OD_ID" ]; then od_create; run_preflight; fi
     start_build
     if [ -n "$NO_WATCH" ] || [ "$COMMAND" = start ]; then
         print_detach_hints
@@ -760,6 +959,7 @@ cmd_build() {
 if [ -n "${RPW_LIBRARY_MODE:-}" ]; then return 0 2>/dev/null || exit 0; fi
 
 ENV_FILE="${RPW_ENV_FILE:-$REPO/.env}"
+ENV_FILE_GIVEN="${RPW_ENV_FILE:+1}"
 CLI_HOST=""; CLI_PORT=""; CLI_USER=""; CLI_BRANCH=""; CLI_NO_PUSH=""
 CLI_BASE_TAG=""; CLI_NAMESPACE=""; CLI_COMFYUI=""
 DRY_RUN=""; DRY_RUN_SECONDS=10; NO_WATCH=""; FORCE=""; RESET_HOSTKEY=""; YES=""
@@ -770,7 +970,7 @@ need_arg() { [ $# -ge 2 ] && [ -n "$2" ] || die "option $1 needs a value" 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help)          usage; exit 0 ;;
-        --env-file)         need_arg "$@"; ENV_FILE="$2"; shift 2 ;;
+        --env-file)         need_arg "$@"; ENV_FILE="$2"; ENV_FILE_GIVEN=1; shift 2 ;;
         --host)             need_arg "$@"; CLI_HOST="$2"; shift 2 ;;
         --port)             need_arg "$@"; CLI_PORT="$2"; shift 2 ;;
         --user)             need_arg "$@"; CLI_USER="$2"; shift 2 ;;
@@ -801,7 +1001,7 @@ i=1
 while [ "$i" -lt "${#POSITIONAL[@]}" ]; do ARGS+=("${POSITIONAL[$i]}"); i=$((i + 1)); done
 
 case "$COMMAND" in
-    build|start|logs|attach|status|stop|preflight|models|ssh|setup) ;;
+    build|start|logs|attach|status|stop|preflight|models|ssh|setup|hold|destroy) ;;
     *)
         if is_target "$COMMAND"; then
             ARGS=("$COMMAND" ${ARGS[@]+"${ARGS[@]}"}); COMMAND=build
@@ -812,6 +1012,12 @@ esac
 
 if [ "$COMMAND" = models ]; then list_targets; exit 0; fi
 
+# A git worktree without its own .env uses the main checkout's, so the secrets
+# live in one file however many worktrees exist.
+if [ ! -f "$ENV_FILE" ] && [ -z "$ENV_FILE_GIVEN" ]; then
+    MAIN_CHECKOUT="$(git -C "$REPO" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+    if [ -n "$MAIN_CHECKOUT" ] && [ -f "$MAIN_CHECKOUT/.env" ]; then ENV_FILE="$MAIN_CHECKOUT/.env"; fi
+fi
 load_env_file "$ENV_FILE"
 [ -z "$CLI_HOST" ]      || HETZNER_HOST="$CLI_HOST"
 [ -z "$CLI_PORT" ]      || HETZNER_PORT="$CLI_PORT"
@@ -824,12 +1030,43 @@ load_env_file "$ENV_FILE"
 HETZNER_PORT="${HETZNER_PORT:-22}"
 HETZNER_USER="${HETZNER_USER:-root}"
 
-if [ ! -f "$ENV_FILE" ] && [ -z "$HETZNER_HOST" ]; then
+HCLOUD_SERVER_TYPE="${HCLOUD_SERVER_TYPE:-cpx52}"
+HCLOUD_LOCATION="${HCLOUD_LOCATION:-hel1,fsn1,nbg1}"
+HCLOUD_IMAGE="${HCLOUD_IMAGE:-ubuntu-24.04}"
+HCLOUD_MAX_HOURS="${HCLOUD_MAX_HOURS:-24}"
+case "$HCLOUD_MAX_HOURS" in ''|*[!0-9]*) die "HCLOUD_MAX_HOURS must be a whole number of hours" 2 ;; esac
+
+if [ ! -f "$ENV_FILE" ] && [ -z "$HETZNER_HOST" ] && [ -z "$HCLOUD_TOKEN" ]; then
     die "no $ENV_FILE found. Create it with:  cp .env.example .env && chmod 600 .env  (then fill it in)" 2
 fi
 
-setup_ssh
-[ -z "$RESET_HOSTKEY" ] || reset_hostkey
+# HCLOUD_TOKEN means on demand, unless --host names a fixed box for this run.
+if [ -n "$HCLOUD_TOKEN" ] && [ -z "$CLI_HOST" ]; then ONDEMAND=1; fi
+
+if [ -z "$ONDEMAND" ]; then
+    case "$COMMAND" in hold|destroy) die "'$COMMAND' is for the on-demand server (set HCLOUD_TOKEN in $ENV_FILE)" 2 ;; esac
+    setup_ssh
+    [ -z "$RESET_HOSTKEY" ] || reset_hostkey
+else
+    case "$COMMAND" in
+        build|start) ;;                                   # cmd_build finds or creates the server
+        destroy)     cmd_destroy; exit 0 ;;
+        setup)       die "not needed on demand: build servers are created with the key $OD_KEY and no password" 2 ;;
+        ssh)         if od_find; then od_ready quiet; else od_create; fi ;;   # a shell is a reason to have a server
+        *)
+            if ! od_find; then
+                if [ "$COMMAND" = logs ] || [ "$COMMAND" = attach ]; then
+                    [ -f "$LOCAL_LOGS/last.log" ] || die "no build server exists, and no build log was saved on this machine"
+                    note "the build server is gone; this is the copy saved here while the build was watched:"
+                    cat "$LOCAL_LOGS/last.log"
+                else
+                    note "no build server exists: nothing is running and nothing is being billed."
+                    note "'$PROG <target>' creates one ($HCLOUD_SERVER_TYPE) and it deletes itself afterwards."
+                fi
+                exit 0
+            fi ;;
+    esac
+fi
 
 case "$COMMAND" in
     build|start)  cmd_build ;;
@@ -838,6 +1075,7 @@ case "$COMMAND" in
     stop)         cmd_stop ;;
     preflight)    run_preflight ;;
     setup)        cmd_setup ;;
+    hold)         cmd_hold ;;
     ssh)
         if [ "${#ARGS[@]}" -eq 0 ]; then rssh -t; else rssh -t "${ARGS[@]}"; fi ;;
 esac
