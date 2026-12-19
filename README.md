@@ -28,9 +28,13 @@ as needed. See `schema/model.schema.json` for the full contract.
 
 ## Building images
 
-Builds happen on a Hetzner box via `curl | bash`. The script self-clones the
-repo — no local checkout needed on the build host. **No CI does Docker
-builds.** Only schema validation runs in GitHub Actions on PRs.
+Builds run on a Hetzner Cloud server that `./tools/remote-build.sh <target>`
+creates for the build and that deletes itself afterwards (see
+[Build server](#build-server-on-demand)). **No CI does Docker builds.** Only
+schema validation runs in GitHub Actions on PRs.
+
+`build.sh` is the script that server runs. It also works by hand on any Docker
+host via `curl | bash`; it clones the repo itself, so the host needs no checkout:
 
 ```bash
 export DOCKERHUB_USERNAME=jmendapara
@@ -65,17 +69,17 @@ downloads (capped at 50 layers; beyond that they round-robin).
 
 ## Building remotely from your laptop
 
-`tools/remote-build.sh` does the Hetzner dance for you: it logs into the build
-box with the credentials in `.env`, ships this checkout's `build.sh` over,
-launches it **detached** (it survives Ctrl-C, laptop sleep and dropped Wi-Fi)
-and streams the log live. You never open the Hetzner console or an SSH
+`tools/remote-build.sh` handles the build server for you: it creates one (see
+[Build server](#build-server-on-demand) below), ships this checkout's `build.sh`
+over, launches it **detached** (it survives Ctrl-C, laptop sleep and dropped
+Wi-Fi) and streams the log live. You never open the Hetzner console or an SSH
 session by hand.
 
 One-time setup:
 
 ```bash
 cp .env.example .env && chmod 600 .env
-$EDITOR .env        # HETZNER_HOST, HETZNER_PASSWORD, DOCKERHUB_TOKEN, HF/Civitai tokens
+$EDITOR .env        # HCLOUD_TOKEN, DOCKERHUB_TOKEN, HF/Civitai tokens
 ```
 
 `.env` is gitignored — never commit it. Then:
@@ -96,17 +100,39 @@ While a build runs:
 
 Useful flags: `--branch <b>` (default: your current local branch, which must
 be pushed), `--no-push`, `--base-tag <t>`, `--dry-run` (exercises the whole
-pipeline without building anything), `-y` (skip the confirmation),
-`--reset-hostkey` (after a Hetzner reinstall/rescue). `--help` lists the rest.
-
-Auth: the password from `HETZNER_PASSWORD` is handed to OpenSSH through its
-askpass hook (no `sshpass` needed). Set `HETZNER_SSH_KEY=~/.ssh/id_ed25519`
-to use a key instead; `./tools/remote-build.sh setup` installs your public key
-on the box so you can switch.
+pipeline without building anything), `-y` (skip the confirmation). `--help`
+lists the rest.
 
 Secrets travel over the SSH channel into a 0600 tmpfs file that the remote
 wrapper sources and deletes before the build starts — never in argv, shell
 history or on disk. The box logs out of Docker Hub when the build ends.
+
+## Build server (on demand)
+
+There is no always-on build box. `./tools/remote-build.sh <target>` creates a
+Hetzner Cloud server, builds and pushes on it, and the server deletes itself.
+
+- **Setup, once:** `cp .env.example .env && chmod 600 .env`, then fill in
+  `HCLOUD_TOKEN` (Hetzner Console → project → Security → API tokens, read and
+  write) and the Docker Hub, Hugging Face and Civitai tokens. A git worktree
+  without its own `.env` uses the main checkout's.
+- **Cost:** Hetzner bills every started hour in full and keeps billing a
+  powered-off server, so the server is deleted, not stopped. It deletes itself
+  once nothing uses it at minute 50 of an hour counted from its creation; a
+  build started before then reuses it. Default type: `cpx52` (12 vCPU, 24 GB,
+  480 GB disk).
+- **Login:** every server gets a key made for this (`~/.ssh/rpw_build_ed25519`),
+  no root password and no password logins. Its SSH host key is generated on
+  your machine, so the first connection is already verified.
+- **Commands:** `status`, `logs` and `stop` work as before. `ssh` opens a shell
+  and creates a server if there is none. `hold 3` keeps the server three more
+  hours for manual work. `destroy` deletes it now.
+- **Logs:** the log of a build you watch is also saved under
+  `~/.runpod-workers-remote/logs/`, because the server's copy goes with it.
+- **Limits:** a server older than `HCLOUD_MAX_HOURS` (default 24) is deleted
+  even mid-build. A server that cannot reach the API to delete itself powers
+  off, and the next `remote-build.sh` run deletes it.
+- **Fixed machine:** `--host <ip>` builds on a machine you name instead.
 
 ## Updating ComfyUI
 
@@ -174,7 +200,8 @@ models/<name>/
   patches/                  Optional per-model build-time patches
 schema/model.schema.json    JSON Schema for model.yaml (single source of truth)
 tools/validate_yaml.py      Lint runner (also the CI check)
-tools/remote-build.sh       Build on the Hetzner box from your laptop (see above)
+tools/remote-build.sh       Build on an on-demand Hetzner server from your laptop
+tools/hcloud_ondemand.py    Hetzner Cloud API calls for remote-build.sh
 .env.example                Template for the gitignored .env used by remote-build.sh
 tests/                      Smoke tests
 build.sh                    The one entrypoint, curl|bash-friendly
