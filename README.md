@@ -79,7 +79,9 @@ Hetzner Cloud server, builds and pushes on it, and the server deletes itself.
 - **Cost:** Hetzner bills every started hour in full and keeps billing a
   powered-off server, so the server is deleted, not stopped. It deletes itself
   once nothing uses it at minute 50 of an hour counted from its creation; a
-  build started before then reuses it. Default type: `cpx52` (12 vCPU, 24 GB,
+  build started before then reuses it. In use means a build, a command over
+  `ssh`, a `hold`, or a `docker` or `crane` command left running in the
+  background. Default type: `cpx52` (12 vCPU, 24 GB,
   480 GB disk).
 - **Login:** every server gets a key made for this (`~/.ssh/rpw_build_ed25519`),
   no root password and no password logins. Its SSH host key is generated on
