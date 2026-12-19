@@ -322,12 +322,26 @@ the worker only ever touches the mount:
   is written to `/runpod-volume/cozygpu/outputs/<job_id>/<filename>` and returned as
   `{"filename", "type": "volume", "volume_id", "data_center", "key", "size_bytes"}`
   for the app to fetch over the S3 API (`key` is relative to the volume root).
-  Files at or under 8 MB come back as `"type": "base64"` exactly as before. Bucket
-  (`s3_url`) mode is unchanged. If the volume write fails, the file falls back to
-  base64 with a warning in the worker log.
+  Files at or under 8 MB come back as `"type": "base64"` as before, and a copy of the
+  same bytes is kept under the same key on the volume; the item then also carries
+  `"volume_copy": {"volume_id", "data_center", "key", "size_bytes"}`. RunPod drops a
+  job's result 30 minutes after it ends, so an app that was closed or asleep for longer
+  finds the output on the volume instead of losing a job that ran. The copy never costs
+  the job: a failed write, or one that takes over 20 s (`VOLUME_COPY_TIMEOUT_S`), is
+  logged and the item comes back without `volume_copy`. Bucket (`s3_url`) mode is
+  unchanged. If the volume write of a large file fails, it falls back to base64 with a
+  warning in the worker log.
 - **Housekeeping** — before each job the worker deletes files in `/comfyui/input`
   older than one hour, so warm workers do not accumulate inputs. Files on the volume
   (`cozygpu/inputs`, `cozygpu/outputs`) are the app's to clean up.
+
+A change to one file under `/opt/worker` does not need the images rebuilt:
+`tools/append_file_layer.py` makes a new tag that is an existing image plus one small
+layer holding that file (registry calls only: no docker, no pull of the model layers).
+Everything else in the image stays byte for byte the same, and a host that already has
+the old tag pulls only the new layer. The 2026-12-19 `-cozy` tags (inline outputs kept
+on the volume) were made this way from the tags they replace; a full rebuild from this
+branch gives the same worker code.
 
 Desktop builds use the `-cozy` model variants, one per app model, identical to
 their siblings minus anything the desktop app must never ship:

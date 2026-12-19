@@ -2,7 +2,9 @@
 
 With no bucket target, outputs larger than VOLUME_RETURN_THRESHOLD_BYTES are
 written to the network volume (when the app's marker file is present) and
-returned as {"type": "volume", ...}; everything else stays base64.
+returned as {"type": "volume", ...}; everything else stays base64, and with the
+marker present a copy of it is kept on the volume too ("volume_copy"), so an app
+that missed RunPod's 30-minute result window still finds the output.
 
 CI only validates model.yaml schemas, so run these locally:
     python3 tests/test_collectors_volume.py
@@ -132,14 +134,85 @@ def test_no_marker_large_file_stays_base64():
         assert not os.path.exists(vol.outputs_root())
 
 
-def test_marker_small_file_stays_base64():
+def test_marker_small_file_stays_base64_and_keeps_a_copy_on_the_volume():
     with _Volume(marker=MARKER) as vol:
+        out = _harvest({"small.png": SMALL}, job_id="job-7")
+        [item] = out["images"]
+        assert item == {
+            "filename": "small.png",
+            "type": "base64",
+            "data": base64.b64encode(SMALL).decode("utf-8"),
+            "volume_copy": {
+                "volume_id": "vol_abc123",
+                "data_center": "US-KS-2",
+                "key": "cozygpu/outputs/job-7/small.png",
+                "size_bytes": THRESHOLD,
+            },
+        }
+        with open(vol.path("cozygpu", "outputs", "job-7", "small.png"), "rb") as f:
+            assert f.read() == SMALL  # byte-identical to what travels inline
+        assert os.listdir(vol.path("cozygpu", "outputs", "job-7")) == ["small.png"]  # no .part leftovers
+        assert "errors" not in out
+
+
+def test_no_marker_small_file_has_no_copy():
+    with _Volume() as vol:
         out = _harvest({"small.png": SMALL})
         [item] = out["images"]
-        assert item["type"] == "base64"
-        assert base64.b64decode(item["data"]) == SMALL
-        assert "errors" not in out
+        assert item == {"filename": "small.png", "type": "base64", "data": base64.b64encode(SMALL).decode("utf-8")}
         assert not os.path.exists(vol.outputs_root())
+
+
+def test_copy_write_failure_still_returns_the_inline_output():
+    with _Volume(marker=MARKER) as vol:
+        # Make the outputs root a FILE so the directory cannot be created (stands in for a full volume).
+        with open(vol.outputs_root(), "wb") as f:
+            f.write(b"")
+        out = _harvest({"small.png": SMALL})
+        [item] = out["images"]
+        assert item == {"filename": "small.png", "type": "base64", "data": base64.b64encode(SMALL).decode("utf-8")}
+        assert "errors" not in out  # a missing copy is never a job error
+
+
+def test_copy_that_hangs_does_not_hold_up_the_output():
+    import threading
+    import time
+
+    release = threading.Event()
+    orig_write, orig_timeout = collectors._write_volume_output, collectors.VOLUME_COPY_TIMEOUT_S
+
+    def stuck(*_a, **_k):
+        release.wait(10)
+        raise OSError("volume never answered")
+
+    collectors._write_volume_output = stuck
+    collectors.VOLUME_COPY_TIMEOUT_S = 0.2
+    try:
+        with _Volume(marker=MARKER):
+            started = time.monotonic()
+            out = _harvest({"small.png": SMALL})
+            took = time.monotonic() - started
+            [item] = out["images"]
+            assert item["type"] == "base64" and "volume_copy" not in item
+            assert base64.b64decode(item["data"]) == SMALL
+            assert took < 3, f"harvest waited {took:.1f} s for a stuck volume"
+            assert "errors" not in out
+    finally:
+        release.set()
+        collectors._write_volume_output = orig_write
+        collectors.VOLUME_COPY_TIMEOUT_S = orig_timeout
+
+
+def test_every_inline_output_of_a_job_gets_its_own_copy():
+    with _Volume(marker=MARKER) as vol:
+        out = _harvest({"a_00001_.png": b"first", "a_00002_.png": b"second"}, job_id="job-9")
+        assert [i["volume_copy"]["key"] for i in out["images"]] == [
+            "cozygpu/outputs/job-9/a_00001_.png",
+            "cozygpu/outputs/job-9/a_00002_.png",
+        ]
+        assert sorted(os.listdir(vol.path("cozygpu", "outputs", "job-9"))) == ["a_00001_.png", "a_00002_.png"]
+        with open(vol.path("cozygpu", "outputs", "job-9", "a_00002_.png"), "rb") as f:
+            assert f.read() == b"second"
 
 
 def test_marker_large_file_returns_volume_item_and_copies_file():
@@ -199,7 +272,11 @@ def test_mixed_sizes_split_per_file():
     with _Volume(marker=MARKER) as vol:
         out = _harvest({"a.png": SMALL, "b.png": LARGE})
         assert {i["filename"]: i["type"] for i in out["images"]} == {"a.png": "base64", "b.png": "volume"}
-        assert os.listdir(vol.path("cozygpu", "outputs", "job-1")) == ["b.png"]
+        # the large one lives only on the volume; the small one is inline and has a copy beside it
+        assert sorted(os.listdir(vol.path("cozygpu", "outputs", "job-1"))) == ["a.png", "b.png"]
+        by_name = {i["filename"]: i for i in out["images"]}
+        assert by_name["a.png"]["volume_copy"]["key"] == "cozygpu/outputs/job-1/a.png"
+        assert "volume_copy" not in by_name["b.png"]
 
 
 def test_marker_parsed_once_per_job():
@@ -240,6 +317,7 @@ def test_volume_write_failure_falls_back_to_base64():
         out = _harvest({"big.png": LARGE})
         [item] = out["images"]
         assert item["type"] == "base64"
+        assert "volume_copy" not in item  # the write just failed: no second try for a copy
         assert base64.b64decode(item["data"]) == LARGE
         assert "errors" not in out
 

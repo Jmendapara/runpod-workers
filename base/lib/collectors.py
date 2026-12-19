@@ -7,6 +7,9 @@ Response shapes per item:
   * bucket configured            → {"type": "s3_url", "data": <presigned url>}
   * no bucket, CozyGPU volume
     marker + file > threshold    → {"type": "volume", "key": ..., "volume_id": ...}
+  * no bucket, CozyGPU volume
+    marker + file ≤ threshold    → {"type": "base64", "data": ..., "volume_copy": {...}}
+                                   (the same bytes are also kept on the volume)
   * otherwise                    → {"type": "base64", "data": ...}
 """
 from __future__ import annotations
@@ -14,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
 import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -35,6 +39,12 @@ VOLUME_MARKER_FILENAME = ".cozygpu-volume.json"
 # Outputs land at <mount>/cozygpu/outputs/<job_id>/<filename>; the app reads them
 # back by key through the same S3 API and knows which volume from the response.
 VOLUME_OUTPUTS_PREFIX = "cozygpu/outputs"
+# An inline (base64) output is ALSO kept on the volume, under the same key a large one
+# would have. RunPod drops a job's result 30 minutes after it ends; an app that was
+# closed or asleep for longer then finds the output on the volume instead of losing a
+# job that ran and was billed. The app deletes the copy once it has saved the result.
+# The copy must never cost the job: a failed or slow write is logged and skipped.
+VOLUME_COPY_TIMEOUT_S = 20.0
 
 
 # Type aliases
@@ -124,7 +134,8 @@ class CollectorSet:
         if volume is not None:
             print(
                 f"worker-comfyui - CozyGPU volume {volume['volume_id']} ({volume['data_center']}) "
-                f"detected: outputs over {VOLUME_RETURN_THRESHOLD_BYTES} bytes return as volume keys",
+                f"detected: outputs over {VOLUME_RETURN_THRESHOLD_BYTES} bytes return as volume keys, "
+                f"smaller ones inline with a copy kept on the volume",
                 flush=True,
             )
 
@@ -271,6 +282,53 @@ def _write_volume_output(file_bytes: bytes, filename: str, job_id: str, volume: 
     }
 
 
+def _keep_volume_copy(file_bytes: bytes, filename: str, job_id: str, volume: dict) -> dict | None:
+    """Keep an inline output on the volume too → {"volume_id", "data_center", "key", "size_bytes"}.
+
+    None when the copy could not be written (volume full, unmounted, read-only) or the
+    write did not finish within VOLUME_COPY_TIMEOUT_S (a network volume that hangs must
+    not hold up a result that is already in hand). The write runs on a daemon thread
+    for that reason; one that is still stuck dies with the worker.
+    """
+    box: dict = {}
+
+    def write() -> None:
+        try:
+            box["item"] = _write_volume_output(file_bytes, filename, job_id, volume)
+        except Exception as exc:  # noqa: BLE001 — the copy is a safety net, never a failure
+            box["error"] = exc
+
+    thread = threading.Thread(target=write, name="cozygpu-volume-copy", daemon=True)
+    thread.start()
+    thread.join(VOLUME_COPY_TIMEOUT_S)
+    if thread.is_alive():
+        print(
+            f"worker-comfyui - WARNING: copying {filename} to the network volume took over "
+            f"{VOLUME_COPY_TIMEOUT_S:.0f} s; returning it without a copy",
+            flush=True,
+        )
+        return None
+    if "item" not in box:
+        print(
+            f"worker-comfyui - WARNING: could not keep a copy of {filename} on the network "
+            f"volume ({box.get('error')}); returning it without a copy",
+            flush=True,
+        )
+        return None
+    item = box["item"]
+    print(
+        f"worker-comfyui - Kept a copy of {filename} ({len(file_bytes)} bytes) on volume "
+        f"{volume['volume_id']} as {item['key']}",
+        flush=True,
+    )
+    return {
+        "volume_id": item["volume_id"],
+        "data_center": item["data_center"],
+        "key": item["key"],
+        "size_bytes": item["size_bytes"],
+    }
+
+
 def _to_response_item(
     file_bytes: bytes,
     filename: str,
@@ -289,6 +347,7 @@ def _to_response_item(
             errors.append(f"Error uploading {filename} to R2: {exc}")
             return None
 
+    volume_copy = None
     if volume is not None and len(file_bytes) > VOLUME_RETURN_THRESHOLD_BYTES:
         try:
             item = _write_volume_output(file_bytes, filename, job_id, volume)
@@ -304,6 +363,9 @@ def _to_response_item(
                 f"({exc}); returning base64 instead",
                 flush=True,
             )
+    elif volume is not None:
+        # Inline output: the result still travels in the response, and the volume keeps a copy.
+        volume_copy = _keep_volume_copy(file_bytes, filename, job_id, volume)
 
     try:
         file_size_mb = len(file_bytes) / (1024 * 1024)
@@ -313,11 +375,14 @@ def _to_response_item(
                 f"Large responses may be truncated by RunPod. Configure R2 upload for reliability.",
                 flush=True,
             )
-        return {
+        item = {
             "filename": filename,
             "type": "base64",
             "data": base64.b64encode(file_bytes).decode("utf-8"),
         }
+        if volume_copy is not None:
+            item["volume_copy"] = volume_copy
+        return item
     except Exception as exc:
         errors.append(f"Error encoding {filename} to base64: {exc}")
         return None
