@@ -1,0 +1,33 @@
+name: voxcpm2
+# VoxCPM2 (OpenBMB, 2B, Apache-2.0 weights): the closest voice clone measured for the site's Voice
+# Clone tool (12 speakers, two speaker-ID models). It needs the exact words of the recording to do
+# its best, so Whisper is baked in and writes them when the caller sends none.
+# Node: models/voxcpm2/nodes/osg_voxcpm2 (thin wrapper over the maker's own voxcpm package: clone,
+# plain speech, voice from a description, long text in sentence groups). ~8 GB VRAM, 48 kHz WAV out.
+pip_extras:
+  # --no-deps: the package lists its demo and training needs (gradio, funasr, datasets) and would
+  # re-resolve torch. Only the imports the speech path uses are installed below.
+  - "voxcpm==2.0.3 --no-deps"
+  - "transformers==4.57.3"
+  - "accelerate==1.12.0"
+  - "librosa==0.11.0"
+  - soundfile
+  - einops
+  - pydantic
+  - sentencepiece
+model_downloads:
+  - source: hf-snapshot
+    repo_id: openbmb/VoxCPM2
+    dest: /comfyui/models/voxcpm2/VoxCPM2
+  - source: hf-snapshot
+    repo_id: openai/whisper-large-v3-turbo
+    dest: /comfyui/models/voxcpm2/whisper-large-v3-turbo
+post_install:
+  - install_nodes.py
+  - verify.py
+env:
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+output:
+  # OSGVoxCPM2SaveWav writes 48 kHz mono 16-bit WAV itself, so no FLAC transcode.
+  type: audio
