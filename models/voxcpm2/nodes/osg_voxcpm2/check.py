@@ -62,6 +62,18 @@ def voice_miss(who, hz):
     return max(0.0, hz - MAN_BELOW) if who == "man" else max(0.0, WOMAN_ABOVE - hz)
 
 
+# A sound to make, not words to say: "[laughing]", "[Question-ah]".
+_TAG = re.compile(r"\[[A-Za-z]+(?:-[A-Za-z]+)?\]")
+_TAG_NAMES = {"laughing", "laughter", "sigh", "question", "surprise", "dissatisfaction"}
+
+
+def _without_tags(text):
+    """The words to say, and whether a sound comes before them and after them."""
+    text = str(text or "").strip()
+    tags = list(_TAG.finditer(text))
+    return _TAG.sub(" ", text), bool(tags) and tags[0].start() == 0, bool(tags) and tags[-1].end() >= len(text.rstrip(".!?… "))
+
+
 def _words(text):
     return re.findall(r"[^\W_]+", re.sub(r"['’]", "", str(text or "").lower()))
 
@@ -76,6 +88,7 @@ def _differs(want, got):
 
 def off_text(text, heard):
     """How many words are said before the text or after it, or in place of its first or last ones."""
+    text, sound_first, sound_last = _without_tags(text)
     want, got = _words(text), _words(heard)
     if len(want) < 4:
         return 0
@@ -84,7 +97,10 @@ def off_text(text, heard):
         return 0
     first, last = same[0], same[-1]
     off = 0
-    for w, g in ((want[:first.a], got[:first.b]), (want[last.a + last.size:], got[last.b + last.size:])):
+    for w, g, sound in ((want[:first.a], got[:first.b], sound_first), (want[last.a + last.size:], got[last.b + last.size:], sound_last)):
+        # A laugh is heard as "ha ha ha", which is what was asked for. The tag read out loud is not.
+        if sound and not w and len(g) <= 5 and not _TAG_NAMES & set(g):
+            continue
         # One word heard as another one is Whisper's ear more often than the voice's mouth.
         if (g and not w) or len(w) > 1:
             off += max(len(w), len(g)) if _differs(w, g) else 0
@@ -93,7 +109,7 @@ def off_text(text, heard):
 
 def said(text, heard):
     """How much of the text is heard, 0 to 1. Words where the language has spaces, else characters."""
-    want, got = _words(text), _words(heard)
+    want, got = _words(_without_tags(text)[0]), _words(heard)
     if len(want) < 3:
         want, got = list("".join(want)), list("".join(got))
     if not want:
