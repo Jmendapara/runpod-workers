@@ -2,8 +2,8 @@
 
   said          1 of 27 runs with a described voice was a mumble with none of the text in it.
   wrong_voice   "Elderly man. Male voice. ..." came back as a woman in 2 of 6 runs, whatever the wording.
-  extra_words   a copied voice first finishes what was being said in the recording ("Anyway, this mug ...")
-                in 1 of 12 runs, also when the recording ends at a pause.
+  off_text      a copied voice carries on from the recording: words before the text ("Anyway, this mug ...",
+                1 of 12 runs) or instead of its first ones ("Yeah, and I just" for "Good evening. I just").
 """
 import re
 from difflib import SequenceMatcher
@@ -66,13 +66,29 @@ def _words(text):
     return re.findall(r"[^\W_]+", re.sub(r"['’]", "", str(text or "").lower()))
 
 
-def extra_words(text, heard):
-    """How many words were said before the text began. Only counts when the text's own first two words are
-    heard a little later, so a number or a name written another way never does."""
-    want, got = _words(text)[:2], _words(heard)
-    if len(want) < 2 or got[:2] == want:
+def _differs(want, got):
+    """Whether two short runs of words are different words, and not one written in two ways."""
+    a, b = "".join(want), "".join(got)
+    if re.search(r"\d", a + b):
+        return False
+    return SequenceMatcher(None, a, b, autojunk=False).ratio() < 0.5
+
+
+def off_text(text, heard):
+    """How many words are said before the text or after it, or in place of its first or last ones."""
+    want, got = _words(text), _words(heard)
+    if len(want) < 4:
         return 0
-    return next((k for k in range(1, 7) if got[k:k + 2] == want), 0)
+    same = [m for m in SequenceMatcher(None, want, got, autojunk=False).get_matching_blocks() if m.size >= 2]
+    if not same:
+        return 0
+    first, last = same[0], same[-1]
+    off = 0
+    for w, g in ((want[:first.a], got[:first.b]), (want[last.a + last.size:], got[last.b + last.size:])):
+        # One word heard as another one is Whisper's ear more often than the voice's mouth.
+        if (g and not w) or len(w) > 1:
+            off += max(len(w), len(g)) if _differs(w, g) else 0
+    return off
 
 
 def said(text, heard):
@@ -89,4 +105,4 @@ def wrong(text, heard, who=None, hz=None):
     """0 for a part to keep; the higher, the worse. A number written another way costs some of `said`,
     so only a part with most of its text missing counts."""
     share = said(text, heard)
-    return (1000 * (1 - share) if share < 0.5 else 0) + 100 * extra_words(text, heard) + voice_miss(who, hz)
+    return (1000 * (1 - share) if share < 0.5 else 0) + 100 * off_text(text, heard) + voice_miss(who, hz)
