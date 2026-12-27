@@ -24,6 +24,7 @@ import torch
 
 import folder_paths
 
+from .check import asked_for, extra_words, pitch, voice_miss
 from .text import split_text
 
 MODEL_ROOT = os.path.join(folder_paths.models_dir, "voxcpm2")
@@ -31,6 +32,9 @@ WHISPER_RATE = 16000
 # Whisper hears 30 seconds at a time. A longer recording is cut there, so that the words and the
 # audio the model gets are always the same stretch.
 MAX_REF_SECONDS = 30
+# How often a part is said before the best one is kept (check.py).
+TRIES = 3
+HEARD_SECONDS = 6
 
 _models = {}
 _lock = threading.Lock()
@@ -192,17 +196,32 @@ class OSGVoxCPM2Speech:
         for i, part in enumerate(parts):
             # A description only steers a voice that has no recording's words to continue from.
             steer = description and (prompt is None or prompt["mode"] == "reference")
-            wav, _, feats = model.generate_with_prompt_cache(
-                target_text=f"({description}){part}" if steer else part,
-                prompt_cache=prompt,
-                max_len=4096,
-                inference_timesteps=int(steps),
-                cfg_value=float(cfg_value),
-                retry_badcase=True)
+            who = asked_for(description) if steer and not i else None
+            best = None
+            for attempt in range(TRIES):
+                if attempt:
+                    _seed_everything(int(seed) + 7919 * attempt)
+                wav, _, feats = model.generate_with_prompt_cache(
+                    target_text=f"({description}){part}" if steer else part,
+                    prompt_cache=prompt,
+                    max_len=4096,
+                    inference_timesteps=int(steps),
+                    cfg_value=float(cfg_value),
+                    retry_badcase=True)
+                wav = wav.reshape(-1).float().cpu().numpy()
+                hz = pitch(wav, sr) if who else None
+                extra = extra_words(part, _transcribe(wav[: HEARD_SECONDS * sr], sr)) if ref_audio is not None else 0
+                wrong = voice_miss(who, hz) + 100 * extra
+                if best is None or wrong < best[0]:
+                    best = (wrong, wav, feats)
+                if not wrong:
+                    break
+                print(f"[VoxCPM2] part {i + 1}, try {attempt + 1}: "
+                      + (f"{extra} word(s) before the text" if extra else f"asked for a {who}, pitch {hz:.0f} Hz"), flush=True)
+            _, wav, feats = best
             if prompt is None and len(parts) > 1:
                 # No recording: the first part picks the voice, and the rest carry on in it.
                 prompt = model.merge_prompt_cache(None, part, feats.cpu())
-            wav = wav.reshape(-1).float().cpu().numpy()
             if len(parts) > 1:
                 wav = _trim_end(wav, sr)
                 if i:
