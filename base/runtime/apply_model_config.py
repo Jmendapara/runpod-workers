@@ -40,12 +40,23 @@ WORKER_ENV_FILE = Path("/etc/worker/env")
 PIP = "/opt/venv/bin/pip"
 
 
+def _redacted(cmd: list[str]) -> str:
+    """Shell-quoted command line with secret header values masked (build logs are
+    persisted on the build box and streamed to laptops — never echo tokens)."""
+    out = []
+    for c in cmd:
+        if c.lower().startswith("authorization:"):
+            c = "Authorization: ***"
+        out.append(shlex.quote(c))
+    return " ".join(out)
+
+
 def run(cmd: list[str], cwd: str | None = None) -> None:
     """Run a command, stream output, fail loud on non-zero exit."""
-    print(f"+ {' '.join(shlex.quote(c) for c in cmd)}", flush=True)
+    print(f"+ {_redacted(cmd)}", flush=True)
     result = subprocess.run(cmd, cwd=cwd, check=False)
     if result.returncode != 0:
-        print(f"FATAL: command failed (exit {result.returncode}): {' '.join(cmd)}", file=sys.stderr)
+        print(f"FATAL: command failed (exit {result.returncode}): {_redacted(cmd)}", file=sys.stderr)
         sys.exit(result.returncode)
 
 
@@ -186,7 +197,12 @@ def download_phase(cfg, shard_k: int, shard_n: int) -> None:
         elif dl.source == "url":
             final_path = dest_dir / dl.filename
             print(f"==> [{index}] URL download: {dl.url} -> {final_path}", flush=True)
-            wget_cmd = ["wget", "-q", "--show-progress", "-O", str(final_path)]
+            # curl, not wget: wget re-sends custom headers to every redirect hop, so the
+            # bearer token leaks onto the presigned S3/R2 URL Civitai now redirects to and
+            # the object store rejects the request (conflicting auth → HTTP 400). curl drops
+            # a custom Authorization header on cross-host redirects (since 7.58).
+            curl_cmd = ["curl", "-fSL", "--retry", "3", "--retry-delay", "5",
+                        "--progress-bar", "-o", str(final_path)]
             if dl.auth_header_env:
                 token = os.environ.get(dl.auth_header_env)
                 if not token:
@@ -195,9 +211,9 @@ def download_phase(cfg, shard_k: int, shard_n: int) -> None:
                         file=sys.stderr,
                     )
                     sys.exit(2)
-                wget_cmd += ["--header", f"Authorization: Bearer {token}"]
-            wget_cmd.append(dl.url)
-            run(wget_cmd)
+                curl_cmd += ["-H", f"Authorization: Bearer {token}"]
+            curl_cmd.append(dl.url)
+            run(curl_cmd)
             manifest_downloads.append(f"url {dl.url} -> {final_path}")
 
         else:
