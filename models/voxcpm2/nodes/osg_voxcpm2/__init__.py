@@ -24,7 +24,7 @@ import torch
 
 import folder_paths
 
-from .check import asked_for, extra_words, pitch, voice_miss
+from .check import asked_for, pitch, wrong
 from .text import split_text
 
 MODEL_ROOT = os.path.join(folder_paths.models_dir, "voxcpm2")
@@ -34,7 +34,6 @@ WHISPER_RATE = 16000
 MAX_REF_SECONDS = 30
 # How often a part is said before the best one is kept (check.py).
 TRIES = 3
-HEARD_SECONDS = 6
 
 _models = {}
 _lock = threading.Lock()
@@ -209,15 +208,15 @@ class OSGVoxCPM2Speech:
                     cfg_value=float(cfg_value),
                     retry_badcase=True)
                 wav = wav.reshape(-1).float().cpu().numpy()
+                heard = _transcribe(wav[: MAX_REF_SECONDS * sr], sr)
                 hz = pitch(wav, sr) if who else None
-                extra = extra_words(part, _transcribe(wav[: HEARD_SECONDS * sr], sr)) if ref_audio is not None else 0
-                wrong = voice_miss(who, hz) + 100 * extra
-                if best is None or wrong < best[0]:
-                    best = (wrong, wav, feats)
-                if not wrong:
+                miss = wrong(part, heard, who, hz)
+                if best is None or miss < best[0]:
+                    best = (miss, wav, feats)
+                if not miss:
                     break
-                print(f"[VoxCPM2] part {i + 1}, try {attempt + 1}: "
-                      + (f"{extra} word(s) before the text" if extra else f"asked for a {who}, pitch {hz:.0f} Hz"), flush=True)
+                print(f"[VoxCPM2] part {i + 1}, try {attempt + 1} is off by {miss:.0f}: heard {len(heard.split())} words of "
+                      f"{len(part.split())}" + (f", asked for a {who}, pitch {hz:.0f} Hz" if hz else ""), flush=True)
             _, wav, feats = best
             if prompt is None and len(parts) > 1:
                 # No recording: the first part picks the voice, and the rest carry on in it.
