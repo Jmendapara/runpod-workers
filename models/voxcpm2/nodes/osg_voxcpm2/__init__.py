@@ -89,6 +89,24 @@ def _mono(audio):
     return waveform.reshape(-1), int(audio["sample_rate"])
 
 
+def _end_at_pause(wav, sr):
+    """The recording up to its last pause. One that stops in the middle of a word makes the model say
+    the rest of that word before the text ("Finally, this mug ..." in 3 of 18 runs, 2026-12-26)."""
+    n = int(sr * 0.02)
+    frames = len(wav) // n
+    level = np.sqrt((wav[: frames * n].reshape(frames, n) ** 2).mean(axis=1)) if frames else np.zeros(0)
+    quiet = level < 0.08 * np.percentile(level, 90) if frames else level
+    pause = 8  # 0.16 s
+    if frames <= pause or quiet[-4:].all():
+        return wav
+    for end in range(frames, pause, -1):
+        if quiet[end - pause:end].all():
+            cut = (end - pause // 2) * n
+            # What is left has to be enough to know the voice by.
+            return wav[:cut] if cut >= max(3 * sr, len(wav) // 2) else wav
+    return wav
+
+
 def _write_wav(path, wav, sr):
     pcm = (np.clip(wav, -1.0, 1.0) * 32767.0).astype("<i2")
     with wave.open(path, "wb") as w:
@@ -107,6 +125,7 @@ def _voice_prompt(model, wav, sr, ref_text, transcribe):
         _prompts.move_to_end(key)
         return _prompts[key]
     if not ref_text and transcribe:
+        wav = _end_at_pause(wav, sr)
         ref_text = _transcribe(wav, sr)
         print(f"[VoxCPM2] heard {len(ref_text.split())} words in {len(wav) / sr:.1f}s of recording", flush=True)
     fd, path = tempfile.mkstemp(suffix=".wav")
