@@ -1,8 +1,9 @@
 name: krea-2-desirex
 # DesireX X6 Amateur ([BSS] / llikswonskcalb) — civitai model 2945475 / version 3528559: a Krea 2 Turbo
-# fine-tune for realistic explicit pictures. OpenSourceGen sends bypass users' sexual Krea 2 prompts here when
-# no LoRA is picked, in place of krea-2-turbo + the automatic NSFW v5 LoRA (server/models/krea-2-text-to-image.js,
-# `desirex`). Its own image, not a layer on krea-2-turbo: that one is on the CUDA 12.8 base, where int8_convrot
+# fine-tune for realistic explicit pictures. OpenSourceGen (bypass users) and Pixel Dream send sexual Krea 2
+# prompts here in place of krea-2-turbo, with the user's picked LoRAs (server/models/krea-2-text-to-image.js, `desirex`).
+# The LoRAs baked into krea-2-turbo are NOT below: add-krea-loras.py puts those layers on top of the built image.
+# Its own image, not a layer on krea-2-turbo: that one is on the CUDA 12.8 base, where int8_convrot
 # takes ComfyUI's slow path, and it serves both apps' production.
 #
 # Core nodes only (UNETLoader, CLIPLoader type=krea2, KSampler, VAEDecode). Needs the CUDA 13 base.
