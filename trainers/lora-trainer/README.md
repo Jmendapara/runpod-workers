@@ -11,7 +11,7 @@ Not a `model.yaml` worker — it has its own `Dockerfile` (CUDA 13.0.3 runtime +
 pinned by `AI_TOOLKIT_COMMIT`). Build from the repo root:
 
 ```bash
-./tools/remote-build.sh lora-trainer      # Hetzner box (recommended)
+./tools/remote-build.sh lora-trainer      # on-demand Hetzner server (recommended)
 MODEL=lora-trainer bash build.sh          # any docker host with buildx
 ```
 
