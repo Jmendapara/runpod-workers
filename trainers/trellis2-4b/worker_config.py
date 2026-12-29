@@ -15,6 +15,8 @@ job.input:
   decimation_target  faces kept in the GLB, 50k..1M (default 500k, the demo's)
   turntable          bool (default true): also render a 360° MP4 of the model
   uid                optional: outputs go under users/{uid}/generations/ (else {job_id}/)
+  bucket_profile     optional: a name from the endpoint's BUCKET_PROFILES; inputs are read from and outputs
+                     written to that bucket (storage.py). Default: the endpoint's own bucket.
 """
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ class JobSpec:
     decimation_target: int
     turntable: bool
     uid: str | None
+    bucket_profile: str | None = None
 
     @property
     def image_r2_key(self) -> str:
@@ -120,6 +123,10 @@ def parse_input(raw: dict | None) -> JobSpec:
     if uid is not None and (not isinstance(uid, str) or not uid or "/" in uid or len(uid) > 128):
         raise InputError("uid must be a user id")
 
+    bucket_profile = raw.get("bucket_profile")
+    if bucket_profile is not None and (not isinstance(bucket_profile, str) or not bucket_profile.strip()):
+        raise InputError("bucket_profile must be a non-empty string")
+
     return JobSpec(
         image_r2_keys=keys,
         together_steps=together_steps,
@@ -131,6 +138,7 @@ def parse_input(raw: dict | None) -> JobSpec:
         decimation_target=faces,
         turntable=turntable,
         uid=uid,
+        bucket_profile=bucket_profile.strip() if bucket_profile else None,
     )
 
 

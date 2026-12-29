@@ -2,15 +2,18 @@
 
 Run: python3 tests/test_trellis2.py   (no GPU, no torch, no network)
 """
+import json
 import math
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "trainers", "trellis2-4b"))
 
 from worker_config import InputError, MAX_FACES, MAX_IMAGES, MIN_FACES, output_key, parse_input  # noqa: E402
 import multi_image  # noqa: E402
+import storage  # noqa: E402
 
 try:
     import numpy as np
@@ -100,6 +103,52 @@ class ParseInput(unittest.TestCase):
     def test_output_keys_follow_the_comfyui_workers(self):
         self.assertEqual(output_key("x.glb", "job1", "u1"), "users/u1/generations/x.glb")
         self.assertEqual(output_key("x.glb", "job1", None), "job1/x.glb")
+
+
+class BucketProfiles(unittest.TestCase):
+    ENV = {
+        "BUCKET_ENDPOINT_URL": "https://r2.example", "BUCKET_ACCESS_KEY_ID": "prod-id", "BUCKET_SECRET_ACCESS_KEY": "prod-secret",
+        "R2_BUCKET_NAME": "prod-media",
+        "BUCKET_PROFILES": json.dumps({
+            "osg-prod": {"bucket": "prod-media"},
+            "osg-dev": {"bucket": "dev-media", "access_key_id": "dev-id", "secret_access_key": "dev-secret"},
+        }),
+    }
+
+    def target(self, name, **env):
+        with mock.patch.dict(os.environ, {**self.ENV, **env}, clear=True):
+            return storage.resolve_target(name)
+
+    def test_the_job_names_its_profile(self):
+        self.assertIsNone(parse_input({"image_r2_key": KEY}).bucket_profile)
+        self.assertEqual(parse_input({"image_r2_key": KEY, "bucket_profile": " osg-dev "}).bucket_profile, "osg-dev")
+        for bad in ("", "  ", 5, ["osg-dev"]):
+            with self.assertRaises(InputError):
+                parse_input({"image_r2_key": KEY, "bucket_profile": bad})
+
+    def test_each_profile_reads_and_writes_only_its_own_bucket(self):
+        dev, prod = self.target("osg-dev"), self.target("osg-prod")
+        self.assertEqual((dev.bucket, dev.input_bucket, dev.access_key_id, dev.secret_access_key), ("dev-media", "dev-media", "dev-id", "dev-secret"))
+        self.assertEqual((prod.bucket, prod.input_bucket, prod.access_key_id), ("prod-media", "prod-media", "prod-id"))
+        self.assertNotEqual(dev, prod)
+
+    def test_no_profile_is_the_endpoints_own_bucket(self):
+        self.assertEqual(self.target(None).bucket, "prod-media")
+        self.assertEqual(self.target(None, R2_INPUT_BUCKET_NAME="in").input_bucket, "in")
+
+    def test_an_unknown_profile_is_refused_never_sent_to_the_default(self):
+        for name, env in (("osg-qa", {}), ("osg-dev", {"BUCKET_PROFILES": ""})):
+            with self.assertRaisesRegex(ValueError, "Unknown bucket_profile"):
+                self.target(name, **env)
+
+    def test_malformed_profiles_stop_the_worker(self):
+        for raw in ("{", "[]", '{"a": {}}', '{"a": {"bucket": "b", "buckt": "c"}}', '{"a": {"bucket": "b", "access_key_id": "x"}}'):
+            with self.assertRaises(ValueError):
+                storage.load_profiles(raw)
+
+    def test_secrets_never_reach_the_log(self):
+        for text in (repr(self.target("osg-dev")), self.target("osg-dev").describe()):
+            self.assertNotIn("dev-secret", text)
 
 
 class Cond:

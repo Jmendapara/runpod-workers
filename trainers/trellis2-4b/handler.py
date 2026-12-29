@@ -19,7 +19,8 @@ Output:
     and "input_views": [{ theta, phi, match }] — where each picture is seen on the model }
 
 R2 is required (a GLB is tens of MB): BUCKET_ENDPOINT_URL, BUCKET_ACCESS_KEY_ID,
-BUCKET_SECRET_ACCESS_KEY, R2_BUCKET_NAME (+ optional R2_INPUT_BUCKET_NAME).
+BUCKET_SECRET_ACCESS_KEY, R2_BUCKET_NAME (+ optional R2_INPUT_BUCKET_NAME). With BUCKET_PROFILES one
+endpoint serves several apps and environments: a job picks its bucket by name (storage.py).
 """
 from __future__ import annotations
 
@@ -44,6 +45,7 @@ from runpod.serverless.modules.rp_progress import _thread_target as send_progres
 from worker_config import InputError, JobSpec, output_key, parse_input  # noqa: E402
 import multi_image  # noqa: E402
 import picture as picture_prep  # noqa: E402
+import storage  # noqa: E402
 import views  # noqa: E402
 
 MODEL_DIR = "/models/TRELLIS.2-4B"
@@ -85,7 +87,6 @@ BG = (23 / 255, 23 / 255, 26 / 255)
 
 _pipeline = None
 _envmap = None
-_s3 = None
 
 
 def log(msg: str) -> None:
@@ -94,40 +95,15 @@ def log(msg: str) -> None:
 
 # --- R2 ---------------------------------------------------------------------------------------
 
-def _env(name: str) -> str:
-    return (os.environ.get(name) or "").strip()
+def upload(target: storage.BucketTarget, path: str, key: str, content_type: str) -> str:
+    s3 = storage.client(target)
+    s3.upload_file(path, target.bucket, key, ExtraArgs={"ContentType": content_type, "CacheControl": CACHE_CONTROL})
+    return s3.generate_presigned_url("get_object", Params={"Bucket": target.bucket, "Key": key}, ExpiresIn=PRESIGN_TTL_SECONDS)
 
 
-def s3_client():
-    global _s3
-    if _s3 is None:
-        import boto3
-        from botocore.config import Config
-
-        missing = [n for n in ("BUCKET_ENDPOINT_URL", "BUCKET_ACCESS_KEY_ID", "BUCKET_SECRET_ACCESS_KEY", "R2_BUCKET_NAME") if not _env(n)]
-        if missing:
-            raise RuntimeError(f"R2 is not configured on this endpoint (missing {', '.join(missing)})")
-        _s3 = boto3.client(
-            "s3",
-            endpoint_url=_env("BUCKET_ENDPOINT_URL"),
-            aws_access_key_id=_env("BUCKET_ACCESS_KEY_ID"),
-            aws_secret_access_key=_env("BUCKET_SECRET_ACCESS_KEY"),
-            region_name="auto",
-            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, retries={"max_attempts": 5, "mode": "standard"}),
-        )
-    return _s3
-
-
-def upload(path: str, key: str, content_type: str) -> str:
-    bucket = _env("R2_BUCKET_NAME")
-    s3_client().upload_file(path, bucket, key, ExtraArgs={"ContentType": content_type, "CacheControl": CACHE_CONTROL})
-    return s3_client().generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=PRESIGN_TTL_SECONDS)
-
-
-def download_input(key: str, dest: str) -> None:
-    bucket = _env("R2_INPUT_BUCKET_NAME") or _env("R2_BUCKET_NAME")
+def download_input(target: storage.BucketTarget, key: str, dest: str) -> None:
     try:
-        s3_client().download_file(bucket, key, dest)
+        storage.client(target).download_file(target.input_bucket, key, dest)
     except Exception as exc:  # botocore ClientError (404/403) or transport errors
         raise InputError(f"could not read the input picture ({type(exc).__name__})") from exc
 
@@ -330,6 +306,10 @@ def run_job(job: dict) -> dict:
     started = time.time()
     deadline = started + JOB_DEADLINE_S
     spec = parse_input(job.get("input"))
+    try:
+        target = storage.resolve_target(spec.bucket_profile)  # before any GPU work
+    except ValueError as exc:
+        raise InputError(str(exc)) from exc
     job_id = str(job.get("id") or uuid.uuid4())
     timings: dict[str, float] = {}
 
@@ -353,7 +333,7 @@ def run_job(job: dict) -> dict:
         pictures = []
         for i, key in enumerate(spec.image_r2_keys):
             src = os.path.join(work, f"input{i}")
-            download_input(key, src)
+            download_input(target, key, src)
             try:
                 pictures.append(cut_out(pipeline, open_picture(src)))
             except InputError as exc:
@@ -399,7 +379,7 @@ def run_job(job: dict) -> dict:
             mp4 = os.path.join(work, "turntable.mp4")
             meta = render_turntable(mesh, envmap, mp4, yaw0)
             key = output_key(f"{tag}.mp4", job_id, spec.uid)
-            url = upload(mp4, key, "video/mp4")
+            url = upload(target, mp4, key, "video/mp4")
             result["videos"] = [{"type": "s3_url", "data": url, "r2_key": key, "filename": f"{tag}.mp4", **meta}]
             stage("turntable", t)
 
@@ -412,13 +392,13 @@ def run_job(job: dict) -> dict:
 
         t = time.time()
         key = output_key(f"{tag}.glb", job_id, spec.uid)
-        url = upload(glb_path, key, "model/gltf-binary")
+        url = upload(target, glb_path, key, "model/gltf-binary")
         result["models"] = [{
             "type": "s3_url", "data": url, "r2_key": key, "filename": f"{tag}.glb", "format": "glb",
             "bytes": os.path.getsize(glb_path), "view": view, **counts,
         }]
         stage("upload", t, report=False)
-        log(f"job {job_id}: {spec.quality} pictures={len(pictures)} seed={spec.seed} faces={counts['faces']} glb={result['models'][0]['bytes'] / 1e6:.1f} MB timings={timings}")
+        log(f"job {job_id}: {target.describe()} {spec.quality} pictures={len(pictures)} seed={spec.seed} faces={counts['faces']} glb={result['models'][0]['bytes'] / 1e6:.1f} MB timings={timings}")
         return result
     finally:
         for update in updates:
@@ -459,5 +439,6 @@ def handler(job: dict) -> dict:
 
 
 if __name__ == "__main__":
+    storage.load_profiles()  # a malformed BUCKET_PROFILES stops the worker here, never a job later
     load()  # cold start before the first job, not inside it
     runpod.serverless.start({"handler": handler})
