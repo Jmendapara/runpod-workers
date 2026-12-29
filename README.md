@@ -164,7 +164,7 @@ tools/validate_yaml.py      Lint runner (also the CI check)
 tools/remote-build.sh       Build on an on-demand Hetzner server from your laptop
 tools/hcloud_ondemand.py    Hetzner Cloud API calls for remote-build.sh
 tests/                      Smoke tests + trainer unit tests
-trainers/<name>/            Non-ComfyUI workers with their own Dockerfile (lora-trainer)
+trainers/<name>/            Non-ComfyUI workers with their own Dockerfile (lora-trainer, trellis2-4b)
 build.sh                    The one entrypoint, curl|bash-friendly
 ```
 
